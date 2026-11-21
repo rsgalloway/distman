@@ -102,6 +102,17 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Tuple[Path,
             monkeypatch.delenv(key)
     monkeypatch.setenv("DEPLOY_ROOT", str(tmp_path / "dev"))
     monkeypatch.setenv("ENV", "dev")
+    # Most lifecycle tests retain coverage for the advanced isolated layout.
+    # Dedicated default-policy tests remove this explicit override.
+    monkeypatch.setenv("DISTMAN_TARGET_PATH", "{TOOLS_ROOT}/{package}/{version}")
+    monkeypatch.setenv(
+        "DISTMAN_RUNTIME_LIB_PATH",
+        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python",
+    )
+    monkeypatch.setenv(
+        "DISTMAN_RUNTIME_BIN_PATH",
+        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin",
+    )
     monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
     wheelhouse = tmp_path / "wheels"
     wheelhouse.mkdir()
@@ -291,27 +302,64 @@ def test_policy_active_tier_missing_include_and_templates(
     assert os.environ["ENV"] == "dev"
 
 
-@pytest.mark.parametrize("custom_target", [False, True])
-def test_runtime_library_path_inherits_target(
-    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, custom_target: bool
+@pytest.mark.parametrize(
+    ("target_platform", "wheel_tag"),
+    [
+        ("linux", "cp311-cp311-manylinux_2_17_x86_64"),
+        ("windows", "cp311-cp311-win_amd64"),
+        ("darwin", "cp311-cp311-macosx_11_0_x86_64"),
+    ],
+)
+def test_runtime_library_path_defaults_to_environment_container(
+    installation: Tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    target_platform: str,
+    wheel_tag: str,
 ) -> None:
-    """Expand the target variable before formatting artifact and runtime tokens.
+    """Use a stable runtime container unless an isolated target is configured.
 
     :param installation: Isolated deployment root and offline wheel directory.
-    :param monkeypatch: Fixture for an active target-template override.
-    :param custom_target: Whether to override the default publication boundary.
+    :param monkeypatch: Fixture removing the advanced target override.
+    :param target_platform: Explicit operating system used in the runtime path.
+    :param wheel_tag: Compatible binary wheel tag for the selected runtime.
     :return: None.
     """
     root, wheels = installation
-    if custom_target:
-        monkeypatch.setenv("DISTMAN_TARGET_PATH", "{TOOLS_ROOT}/custom/{version}/{package}")
+    monkeypatch.delenv("DISTMAN_TARGET_PATH")
+    monkeypatch.delenv("DISTMAN_RUNTIME_LIB_PATH")
+    monkeypatch.delenv("DISTMAN_RUNTIME_BIN_PATH")
+    target = expand_targets(target_platform, "x86_64", "3.11")[0]
+    artifact = inspect_wheel(wheel(wheels, tag=wheel_tag), target)
+    policy = Policy()
+    assert policy.optional_path("DISTMAN_TARGET_PATH", artifact, target) is None
+    assert policy.path("DISTMAN_RUNTIME_LIB_PATH", artifact, target) == (
+        root / f"tools/{target_platform}/x86_64/python3.11/lib/python"
+    )
+
+
+def test_runtime_library_path_inherits_explicit_target(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expand an explicit isolated target before formatting runtime tokens.
+
+    :param installation: Isolated deployment root and offline wheel directory.
+    :param monkeypatch: Fixture overriding the target and runtime templates.
+    :return: None.
+    """
+    root, wheels = installation
+    boundary = "{TOOLS_ROOT}/custom/{version}/{package}"
+    monkeypatch.setenv("DISTMAN_TARGET_PATH", boundary)
+    monkeypatch.setenv(
+        "DISTMAN_RUNTIME_LIB_PATH",
+        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python",
+    )
     target = expand_targets("windows", "x86_64", "3.11")[0]
     artifact = inspect_wheel(wheel(wheels, tag="cp311-cp311-win_amd64"), target)
     policy = Policy()
-    boundary = root / "tools" / ("custom/1.0/sample" if custom_target else "sample/1.0")
-    assert policy.path("DISTMAN_TARGET_PATH", artifact, target) == boundary
+    expected = root / "tools/custom/1.0/sample"
+    assert policy.optional_path("DISTMAN_TARGET_PATH", artifact, target) == expected
     assert policy.path("DISTMAN_RUNTIME_LIB_PATH", artifact, target) == (
-        boundary / "windows/x86_64/python3.11/lib/python"
+        expected / "windows/x86_64/python3.11/lib/python"
     )
 
 
@@ -1525,6 +1573,116 @@ def remove(*args: str) -> int:
     :return: CLI exit status.
     """
     return cli.main(["uninstall", "--yes", *args])
+
+
+def test_environment_scoped_runtime_install_upgrade_and_uninstall(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Manage binary wheels independently in the active environment's runtime paths.
+
+    :param installation: Isolated deployment root and offline wheelhouse.
+    :param monkeypatch: Fixture removing the advanced isolated-layout policy.
+    :return: None.
+    """
+    root, wheels = installation
+    for key in (
+        "DISTMAN_TARGET_PATH",
+        "DISTMAN_RUNTIME_LIB_PATH",
+        "DISTMAN_RUNTIME_BIN_PATH",
+    ):
+        monkeypatch.delenv(key)
+    tag = "cp311-cp311-manylinux_2_17_x86_64"
+    command_wheel(wheels, "native", command="native-cli", tag=tag)
+    command_wheel(wheels, "other", command="other-cli", tag=tag)
+    target = ("--platform", "linux", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "native", "other", *target) == 0
+    library = root / "tools/linux/x86_64/python3.11/lib/python"
+    scripts = root / "tools/linux/x86_64/python3.11/bin"
+    assert library.is_dir() and not library.is_symlink()
+    assert (library / "native.py").is_symlink()
+    assert (library / "other.py").is_symlink()
+    assert (scripts / "native-cli").is_symlink()
+    assert (scripts / "other-cli").is_symlink()
+    assert not (root / "tools/native").exists()
+
+    environment = dict(os.environ, PYTHONPATH=str(library))
+    process = subprocess.run(
+        [sys.executable, "-c", "import native, other; native.main(); other.main()"],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert process.returncode == 0, process.stderr
+    assert process.stdout.splitlines() == ["1.0", "1.0"]
+
+    other_library = os.readlink(library / "other.py")
+    other_script = os.readlink(scripts / "other-cli")
+    command_wheel(wheels, "native", "2.0", command="native-cli", tag=tag)
+    assert invoke(wheels, "native==2.0", *target) == 0
+    assert os.readlink(library / "other.py") == other_library
+    assert os.readlink(scripts / "other-cli") == other_script
+
+    assert remove("native", *target) == 0
+    assert not (library / "native.py").exists()
+    assert not (scripts / "native-cli").exists()
+    assert (library / "other.py").exists()
+    assert (scripts / "other-cli").exists()
+
+
+def test_environment_scoped_native_library_relative_paths(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Preserve bundled-library paths relative to independently versioned packages.
+
+    :param installation: Isolated deployment root and offline wheelhouse.
+    :param monkeypatch: Fixture removing the advanced isolated-layout policy.
+    :return: None.
+    """
+    root, wheels = installation
+    for key in (
+        "DISTMAN_TARGET_PATH",
+        "DISTMAN_RUNTIME_LIB_PATH",
+        "DISTMAN_RUNTIME_BIN_PATH",
+    ):
+        monkeypatch.delenv(key)
+    wheel(
+        wheels,
+        "native",
+        tag="cp311-cp311-manylinux_2_17_x86_64",
+        files={
+            "native/__init__.py": b"",
+            "native/core/extension.so": b"extension",
+            "native.libs/libdependency.so": b"linux dependency",
+            "native.dylibs/libdependency.dylib": b"darwin dependency",
+        },
+    )
+    target = ("--platform", "linux", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "native", *target) == 0
+    library = root / "tools/linux/x86_64/python3.11/lib/python"
+    physical_extension = (library / "native/core/extension.so").resolve()
+    linux_dependency = physical_extension.parent / "../../native.libs/libdependency.so"
+    darwin_dependency = physical_extension.parent / "../../native.dylibs/libdependency.dylib"
+    assert linux_dependency.resolve().read_bytes() == b"linux dependency"
+    assert darwin_dependency.resolve().read_bytes() == b"darwin dependency"
+
+    for name in ("native.libs", "native.dylibs"):
+        payload = library / name
+        bridge = library / "versions" / name
+        assert payload.is_symlink()
+        assert payload.resolve().name.startswith(f"{name}.")
+        assert bridge.is_symlink()
+        assert Path(os.readlink(bridge)) == Path("..") / name
+
+    assert remove("native", "--delete", *target) == 0
+    for name in ("native.libs", "native.dylibs"):
+        assert not os.path.lexists(library / name)
+        assert not os.path.lexists(library / "versions" / name)
+
+    assert invoke(wheels, "native", *target) == 0
+    (library / "versions/native.libs").unlink()
+    assert invoke(wheels, "native", *target) == 1
 
 
 @pytest.mark.parametrize("host_architecture", ["x86_64", "arm64"])

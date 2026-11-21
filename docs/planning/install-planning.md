@@ -1,9 +1,9 @@
 # Installation roadmap: environment-scoped packages and integrations
 
-The wheel installer is implemented. The next policy change makes an already-active
-envstack environment the normal installation boundary and gives runtime-specific
-wheels stable environment paths. Recipes, catalog acquisition, and custom package
-integrations remain separate future work.
+The wheel installer and environment-first default policy are implemented. An
+already-active envstack environment is the normal installation boundary, and
+runtime-specific wheels use stable environment paths. Recipes, catalog acquisition,
+and custom package integrations remain separate future work.
 
 ## Implementation status
 
@@ -20,7 +20,7 @@ integrations remain separate future work.
 | Retained dependency validation | Implemented | Configured runtime-root discovery, recorded target scopes, transitive shared dependencies, conflict rejection |
 | Dry run and revision publication | Implemented with limits | No deployment writes on preview; exception rollback and persisted recovery for package publication; no global cross-root transaction |
 | Deployment list/status and metadata consolidation | In progress | New package metadata is centralized; list/status and migration of legacy dist/embedded records remain |
-| Environment-first installation | Planned | Envstack owns activation; stable runtime library/bin paths and default-policy changes remain |
+| Environment-first installation | Implemented | Envstack owns activation; stable runtime library/bin paths are the packaged default; isolated targets remain opt-in |
 | `--env` environment installation / creation | Not planned in this slice | Active envstack policy selects the deployment; the reserved flag should be removed or reconsidered separately |
 | Recipe selection, versioned environment files, catalog fetching | Proposed | No `--recipe` implementation or validated catalog releases |
 | Archive/vendor acquisition | Proposed | Archive and vendor-specific acquisition need separate implementations |
@@ -97,7 +97,7 @@ pip tooling without introducing a separate solver.
 
 Shared upgrades replace library contents in DISTMAN_SHARED_LIB_PATH and generated
 entrypoints in DISTMAN_SHARED_BIN_PATH together, preserving supported launcher
-variants and removing obsolete commands. Under the proposed default policy, runtime
+variants and removing obsolete commands. Under the default policy, runtime
 upgrades switch independently managed targets inside the active environment's stable
 runtime library and bin containers. Distman does not change PYTHONPATH, PATH, or
 envstack files; the environment defines those stable paths before installation. An
@@ -521,7 +521,7 @@ interpreter. Distman formats runtime tokens during installation and publishes ev
 wheel-owned package, module, metadata directory, data target, and command as an
 independently versioned target in the corresponding stable container.
 
-`DISTMAN_TARGET_PATH` becomes optional and is removed from packaged defaults. When
+`DISTMAN_TARGET_PATH` is optional and absent from packaged defaults. When
 absent, runtime library publication uses `DISTMAN_RUNTIME_LIB_PATH` as its boundary.
 Generated and wheel-provided scripts use `DISTMAN_RUNTIME_BIN_PATH`. Existing
 ownership, collision, dependency, journaling, and rollback checks apply to each
@@ -550,17 +550,17 @@ plugin paths, license configuration, non-wheel acquisition, and other custom
 integration remain separate work. Envstack should maintain the canonical activation
 examples; Distman documents the policy variables it consumes.
 
-Implementation and validation work:
+Implemented and validated in this slice:
 
-- Make `DISTMAN_TARGET_PATH` optional in policy and planning code.
-- Change the packaged fallback to stable per-runtime library and bin containers.
-- Decompose runtime wheels into independent managed targets when no isolated boundary
-  is configured.
-- Preserve the explicit package/version boundary and test multiple installed versions.
-- Validate upgrades, downgrades, collisions, uninstall, `--delete`, dependency checks,
-  snapshots, interrupted recovery, and idempotency in both layouts.
-- Test imports and entrypoints from active envstack environments on Linux, macOS, and
-  Windows, including paths with spaces and different Python runtimes.
+- Optional `DISTMAN_TARGET_PATH` with stable per-runtime packaged defaults.
+- Independent runtime-wheel targets when no isolated boundary is configured.
+- Explicit package/version boundaries with retained lifecycle coverage.
+- Default-layout install, import, entrypoint, upgrade, and uninstall coverage.
+- Existing advanced-layout dependency, recovery, collision, and deletion coverage.
+
+Remaining release validation:
+
+- Run the suite on Linux, macOS, and Windows, including paths with spaces.
 - Remove or separately redesign the unused `--env` flag; do not make it an implicit
   activation command.
 

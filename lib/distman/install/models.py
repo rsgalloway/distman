@@ -72,6 +72,7 @@ class Selection(Provenance):
     :ivar scripts_path: Final executable directory for this artifact.
     :ivar component: Library payload or separately published scripts payload.
     :ivar separate_scripts: Whether scripts have their own publication boundary.
+    :ivar support_links: Stable revision-namespace links required by bundled libraries.
     """
 
     pure: bool
@@ -83,6 +84,7 @@ class Selection(Provenance):
     scripts_path: str
     component: str
     separate_scripts: bool
+    support_links: Dict[str, str]
 
 
 class InstalledArtifact(Selection):

@@ -34,6 +34,7 @@
 import argparse
 import copy
 import csv
+import errno
 import os
 import re
 import shutil
@@ -44,7 +45,7 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from distman import util
+from distman import config, util
 from distman.deployment import TargetPublication, publish_targets
 from distman.install import InstallError
 from distman.install.command import _active_targets
@@ -489,6 +490,52 @@ def _delete_history(payloads: Iterable[Path]) -> int:
     return removed
 
 
+def _obsolete_support_links(
+    installed: Iterable[InstalledArtifact], retained: Iterable[InstalledArtifact]
+) -> Dict[Path, str]:
+    """Return native-library structural links no retained artifact requires.
+
+    :param installed: Artifact records active before removal.
+    :param retained: Artifact records remaining after removal.
+    :return: Obsolete support paths mapped to their relative targets.
+    """
+    active = {
+        Path(path): target
+        for record in installed
+        for path, target in record.get("support_links", {}).items()
+    }
+    remaining = {Path(path) for record in retained for path in record.get("support_links", {})}
+    return {path: target for path, target in active.items() if path not in remaining}
+
+
+def _delete_support_links(links: Dict[Path, str]) -> int:
+    """Delete obsolete native-library bridges and empty former containers.
+
+    :param links: Validated support paths mapped to their relative targets.
+    :return: Number of structural links removed.
+    :raises InstallError: If a support path changed after validation.
+    :raises OSError: If an owned support link cannot be removed.
+    """
+    removed = 0
+    for path, target in sorted(links.items()):
+        if not path.is_symlink() or Path(os.readlink(path)) != Path(target):
+            raise InstallError(f"Native-library support link changed before deletion: {path}")
+        path.unlink()
+        sync_directory(path.parent)
+        removed += 1
+
+        container = path.parent / target
+        for candidate in (container / config.DIR_VERSIONS, container):
+            if candidate.is_symlink() or not candidate.is_dir():
+                continue
+            try:
+                candidate.rmdir()
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+    return removed
+
+
 def uninstall(args: argparse.Namespace) -> int:
     """Remove selected package targets through centralized deployment metadata.
 
@@ -536,8 +583,16 @@ def uninstall(args: argparse.Namespace) -> int:
             if publications:
                 publish_targets(publications, policy.deploy_root)
             deleted = _delete_history(payloads) if args.delete else 0
+            obsolete_links = (
+                _obsolete_support_links(artifacts.values(), proposed.values())
+                if args.delete
+                else {}
+            )
+            deleted_links = _delete_support_links(obsolete_links) if obsolete_links else 0
             message = f"Uninstalled: {len(publications)} target(s)"
             if args.delete:
                 message += f"; deleted {deleted} retained payload(s)"
+                if deleted_links:
+                    message += f" and {deleted_links} support link(s)"
             log.info(message)
     return 0

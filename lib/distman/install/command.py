@@ -41,7 +41,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from packaging.utils import parse_wheel_filename
 
-from distman import util
+from distman import config, util
 from distman.deployment import TargetPublication, publish_targets
 from distman.install import InstallError
 from distman.install.models import Groups, InstalledArtifact, Selection
@@ -117,6 +117,7 @@ def collect(
                 scripts_path="",
                 component="library",
                 separate_scripts=False,
+                support_links={},
             )
             if artifact.name == excluded_name:
                 project_records.append(InstalledArtifact(**provenance, files={}))
@@ -128,11 +129,12 @@ def collect(
                 artifact,
                 target,
             )
-            destination = (
-                import_root
+            isolated_target = (
+                None
                 if artifact.pure
-                else policy.path("DISTMAN_TARGET_PATH", artifact, target)
+                else policy.optional_path("DISTMAN_TARGET_PATH", artifact, target)
             )
+            destination = import_root if isolated_target is None else isolated_target
             try:
                 prefix = import_root.relative_to(destination)
             except ValueError as exc:
@@ -157,9 +159,14 @@ def collect(
                 scripts_path=str(scripts_root),
                 separate_scripts=external_scripts,
             )
-            key = artifact.name if artifact.pure else f"{artifact.name}@{prefix.as_posix()}"
+            shared_container = destination == import_root
+            key = (
+                artifact.name
+                if artifact.pure or shared_container
+                else f"{artifact.name}@{prefix.as_posix()}"
+            )
             launcher_platforms = {target.platform}
-            if artifact.pure:
+            if shared_container:
                 previous = installed_artifacts.get(_owner(key, "library", destination))
                 if previous:
                     provenance["targets"] = sorted(set(provenance["targets"] + previous["targets"]))
@@ -201,6 +208,11 @@ def collect(
             for boundary, contents, owner, component in pieces:
                 selection = provenance.copy()
                 selection["component"] = component
+                selection["support_links"] = (
+                    _native_support_links(contents, boundary)
+                    if component == "library" and shared_container and not artifact.pure
+                    else {}
+                )
                 previous = groups[boundary].get(owner)
                 if previous:
                     if (
@@ -229,6 +241,53 @@ def _target_inventory(path: Path) -> dict:
     if path.is_dir():
         return inventory(path)
     return {".": {"sha256": sha256(path), "mode": file_mode(path)}}
+
+
+def _native_support_links(source: Path, destination: Path) -> Dict[str, str]:
+    """Describe stable links required by wheel-bundled native libraries.
+
+    Native wheels commonly encode loader paths relative to an extension module.
+    Independent target revisions place the extension below the versions directory,
+    so a stable bridge in that namespace preserves the wheel's expected layout.
+
+    :param source: Staged wheel library root.
+    :param destination: Configured shared runtime library directory.
+    :return: Absolute support-link paths mapped to relative link targets.
+    """
+    links = {}
+    for child in source.iterdir():
+        if child.is_dir() and child.name.endswith((".libs", ".dylibs")):
+            path = destination / config.DIR_VERSIONS / child.name
+            links[str(path)] = f"../{child.name}"
+    return links
+
+
+def _validate_support_links(record: dict) -> None:
+    """Validate structural links recorded for one installed artifact.
+
+    :param record: Centralized artifact ownership record.
+    :return: None.
+    :raises InstallError: If a support-link record or active link is invalid.
+    """
+    links = record.get("support_links", {})
+    if not isinstance(links, dict):
+        raise InstallError("Invalid native-library support-link metadata")
+    boundary = Path(record.get("library_boundary", ""))
+    for raw_path, target in links.items():
+        if not isinstance(raw_path, str) or not isinstance(target, str):
+            raise InstallError("Invalid native-library support-link metadata")
+        path = Path(raw_path)
+        expected_target = Path("..") / path.name
+        if (
+            not path.is_absolute()
+            or path.parent != boundary / config.DIR_VERSIONS
+            or Path(target) != expected_target
+        ):
+            raise InstallError(f"Invalid native-library support link: {path}")
+        if not path.is_symlink() or Path(os.readlink(path)) != expected_target:
+            raise InstallError(f"Native-library support link is missing or changed: {path}")
+        if not (path.parent / target).is_dir():
+            raise InstallError(f"Native-library support target is missing: {path}")
 
 
 def _active_targets(store: Store) -> Tuple[dict, dict]:
@@ -262,6 +321,7 @@ def _active_targets(store: Store) -> Tuple[dict, dict]:
                 raise InstallError(
                     f"Invalid centralized ownership for {destination}: {exc}"
                 ) from exc
+            _validate_support_links(record)
             previous = artifacts.get(owner)
             if previous is not None and previous != record:
                 raise InstallError(f"Inconsistent centralized ownership record: {owner}")
@@ -292,7 +352,7 @@ def _target_sources(source: Path, destination: Path):
     """
     for child in sorted(source.iterdir()):
         target = destination / child.name
-        if child.is_dir() and not child.name.endswith((".dist-info", ".data")):
+        if child.is_dir() and not child.name.endswith((".dist-info", ".data", ".libs", ".dylibs")):
             if not (child / "__init__.py").is_file():
                 yield from _target_sources(child, target)
                 continue
@@ -326,9 +386,9 @@ def plan(
 ) -> Tuple[List[TargetPublication], List[InstalledArtifact]]:
     """Convert staged wheels into package-level target publications.
 
-    Shared roots remain ordinary directories. Pure-Python packages, metadata
-    directories, and commands become independent targets. A binary package/version
-    boundary remains one private target containing its selected runtime layouts.
+    Shared roots remain ordinary directories. Packages, metadata directories, and
+    commands become independent targets. An explicitly configured package boundary
+    remains one private target containing its selected runtime layouts.
 
     :param groups: Staged wheel components grouped by configured logical root.
     :param temporary: Workspace for private binary package revisions.
@@ -423,7 +483,14 @@ def plan(
                 ):
                     continue
                 publications[destination] = TargetPublication(
-                    destination, source, state, reuse=not force
+                    destination,
+                    source,
+                    state,
+                    reuse=not force,
+                    support_links=tuple(
+                        (Path(path), target)
+                        for path, target in record.get("support_links", {}).items()
+                    ),
                 )
             proposed_artifacts[owner] = record
             before = old["version"] if old else "absent"

@@ -120,9 +120,9 @@ ordinary content for a future custom integration; envstack remains responsible f
 composing it at runtime.
 
 
-## Environment-scoped runtime policy (proposed)
+## Environment-scoped runtime policy
 
-The next installer policy slice removes `DISTMAN_TARGET_PATH` from packaged defaults.
+The installer policy removes `DISTMAN_TARGET_PATH` from packaged defaults.
 When the variable is absent, runtime-specific wheels use
 `DISTMAN_RUNTIME_LIB_PATH` as their publication container and decompose into the
 same independent target model as shared pure-Python wheels. Scripts use the stable

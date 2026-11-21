@@ -7,13 +7,13 @@ requiring the proposed recipe catalog.
 | Example | Files | Layout |
 |---|---|---|
 | [Flat](flat/default.env) | All settings in default.env; distman.env only includes default | Pure and binary packages share one root for one runtime |
-| [Default](default/default.env) | default.env → tools.env → distman.env | Shared pure libraries, separate package/version/runtime binary roots |
-| [NumPy](numpy/numpy.env) | A package environment layered over the default example | Selects NumPy's versioned binary import and script paths |
+| [Default](default/default.env) | default.env → tools.env → distman.env | Shared pure libraries and stable active-runtime containers |
+| [NumPy](numpy/numpy.env) | A package environment layered over the default example | Advanced package/version-isolated binary layout |
 
 ## Shared PATH setup
 
-Both base layouts add DISTMAN_SHARED_BIN_PATH (default `${TOOLS_ROOT}/bin`) to
-PATH and DISTMAN_SHARED_LIB_PATH to PYTHONPATH. The installer writes wheel
+Both base layouts add their configured shared and active-runtime bin directories
+to PATH and library directories to PYTHONPATH. The installer writes wheel
 entrypoints into those configured bin directories.
 
 The default example contains no package-specific settings. NumPy is an optional,
@@ -22,10 +22,13 @@ separate example; it does not get included automatically by default.env.
 ## Before starting
 
 Use a Python environment with `distman[install]` and envstack available. From the
-distman checkout, save the absolute examples location:
+distman checkout, save the absolute examples location and select the application's
+Python major/minor version and normalized architecture:
 
 ```bash
 DISTMAN_EXAMPLES="$PWD/examples"
+export PYVERSION=$(python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
+export PYARCH=$(python -c "import platform; print({'amd64':'x86_64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()))")
 ```
 
 Use one base layout at a time and select the same files for deployment and
@@ -71,19 +74,23 @@ default.env
 ```bash
 cd "$DISTMAN_EXAMPLES/default"
 export ENVPATH="$PWD"
-distman install packaging --dryrun
-distman install packaging --yes
+envstack -- distman install packaging --dryrun
+envstack -- distman install packaging --yes
 envstack -- python -c "import packaging; print(packaging.__file__)"
-envstack tools -r TOOLS_ROOT PYTHONPATH PATH
+envstack tools -r TOOLS_ROOT DISTMAN_RUNTIME_LIB_PATH PYTHONPATH PATH
 ```
 
-TOOLS_ROOT is defined only in distman.env. The default stack activates shared pure
-packages. Binary packages retain the default package/version/runtime layout and
-need their own runtime paths; the separate NumPy example demonstrates that.
+TOOLS_ROOT is defined only in distman.env. The default stack selects the host
+platform and the configured PYARCH and PYVERSION, exposes the matching runtime
+containers, and supplies those resolved paths to Distman. Pure and binary packages
+therefore become available without a package-specific environment file.
 
-## NumPy
+## NumPy advanced layout
 
-Layer numpy.env over the default configuration rather than copying the base files:
+The NumPy stack demonstrates the optional package/version-isolated policy retained
+for applications that deliberately compose package paths. Ordinary installations
+should use the default environment-scoped layout above. Layer numpy.env over the
+default configuration rather than copying the base files:
 
 ```bash
 cd "$DISTMAN_EXAMPLES/numpy"
@@ -91,8 +98,8 @@ export ENVPATH="$DISTMAN_EXAMPLES/numpy:$DISTMAN_EXAMPLES/default"
 export PYVERSION=$(python -c "import sys; print(str(sys.version_info[0]) + '.' + str(sys.version_info[1]))")
 export PYARCH=$(python -c "import platform; print({'amd64':'x86_64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()))")
 export NUMPY_VERSION=2.2.6
-distman install "numpy==$NUMPY_VERSION" --dryrun
-distman install "numpy==$NUMPY_VERSION" --yes
+envstack numpy -- distman install "numpy==$NUMPY_VERSION" --dryrun
+envstack numpy -- distman install "numpy==$NUMPY_VERSION" --yes
 envstack numpy -- python -c "import numpy; print(numpy.__version__, numpy.__file__)"
 envstack numpy -- python -m numpy.f2py -v
 ```
@@ -126,5 +133,5 @@ activation, `envstack numpy -- f2py -v` runs its installed entrypoint directly.
 
 Copy the flat or default directory into your configuration repository and select
 it through ENVPATH. Add package environments separately as needed. Review includes
-before merging with an existing studio default.env. Installation does not alter
-the parent shell; launch through envstack to activate the supplied paths.
+before merging with an existing studio default.env. Activate through envstack before
+installation and launch so Distman and the application consume the same environment.

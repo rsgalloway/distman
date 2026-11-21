@@ -70,6 +70,7 @@ class TargetPublication:
     :param state: Optional centralized ownership/provenance data for this target revision.
     :param delete: If True, unlink the active target without deleting retained revisions.
     :param reuse: If True, select an identical retained payload instead of copying it again.
+    :param support_links: Stable structural links required by this target's payload.
     """
 
     destination: Path
@@ -77,6 +78,7 @@ class TargetPublication:
     state: Optional[Dict[str, Any]] = None
     delete: bool = False
     reuse: bool = True
+    support_links: Tuple[Tuple[Path, str], ...] = ()
 
 
 def get_version_dest(dest: str, version_num: int, short_head: Optional[str]) -> str:
@@ -370,7 +372,9 @@ def publish_targets(publications: Iterable[TargetPublication], deploy_root: Path
     :raises ValueError: If a publication target is invalid.
     """
     values = _validate_publications(publications, deploy_root)
-    with locks((value.destination for value in values)):
+    coordinated = {value.destination for value in values}
+    coordinated.update(path for value in values for path, _ in value.support_links)
+    with locks(coordinated):
         _publish_targets(values, deploy_root)
 
 
@@ -392,10 +396,33 @@ def _validate_publications(
             value.state,
             value.delete,
             value.reuse,
+            tuple((Path(path).absolute(), target) for path, target in value.support_links),
         )
         for value in publications
     ]
     destinations = [value.destination for value in values]
+    support_links: Dict[Path, str] = {}
+    for value in values:
+        for path, target in value.support_links:
+            previous = support_links.get(path)
+            if previous is not None and previous != target:
+                raise ValueError(f"Conflicting support link targets: {path}")
+            support_links[path] = target
+    for path, target in support_links.items():
+        if (
+            ".." in path.parts
+            or path == store.root
+            or path in store.root.parents
+            or path == store.directory
+            or store.directory in path.parents
+            or any(
+                path == destination or path in destination.parents or destination in path.parents
+                for destination in destinations
+            )
+            or path.parent.name != config.DIR_VERSIONS
+            or Path(target) != Path("..") / path.name
+        ):
+            raise ValueError(f"Reserved or invalid support link: {path}")
     for i, value in enumerate(values):
         destination = value.destination
         if value.delete and value.source is not None:
@@ -417,6 +444,29 @@ def _validate_publications(
     return values
 
 
+def _ensure_support_links(publications: Iterable[TargetPublication]) -> None:
+    """Create or validate stable links used by versioned native-library payloads.
+
+    :param publications: Normalized target changes containing structural link requirements.
+    :return: None.
+    :raises RecoveryRequired: If an existing support path has unexpected contents.
+    :raises OSError: If a required link cannot be created durably.
+    """
+    links: Dict[Path, str] = {}
+    for publication in publications:
+        links.update(publication.support_links)
+    for path, target in sorted(links.items()):
+        if path.is_symlink():
+            if Path(os.readlink(path)) != Path(target):
+                raise RecoveryRequired(f"Support link changed outside distman: {path}")
+            continue
+        if os.path.lexists(path):
+            raise RecoveryRequired(f"Unexpected non-link support path: {path}")
+        durable_directory(path.parent)
+        os.symlink(target, path, target_is_directory=True)
+        sync_directory(path.parent)
+
+
 def _publish_targets(publications: Iterable[TargetPublication], deploy_root: Path) -> None:
     """Publish or unlink independent targets with one durable journal.
 
@@ -436,6 +486,7 @@ def _publish_targets(publications: Iterable[TargetPublication], deploy_root: Pat
     values = list(publications)
     if not values:
         return
+    _ensure_support_links(values)
     identifier = uuid.uuid4().hex
     previous_snapshot = store.current()
     prepared = []

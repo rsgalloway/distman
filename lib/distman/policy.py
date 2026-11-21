@@ -102,6 +102,19 @@ class Policy:
         """
         return self._path(key, artifact.name, artifact.version, target)
 
+    def optional_path(self, key: str, artifact: "Artifact", target: "Target") -> "Path | None":
+        """Format an optional policy path for an artifact and runtime.
+
+        :param key: Policy variable naming an optional path template.
+        :param artifact: Wheel identity supplying package and version fields.
+        :param target: Runtime supplying platform, architecture, and Python fields.
+        :return: Absolute formatted path, or None when the variable is not configured.
+        :raises InstallError: If a configured path is invalid.
+        """
+        if not self.values.get(key):
+            return None
+        return self.path(key, artifact, target)
+
     def _path(self, key: str, package: str, version: str, target: "Target") -> Path:
         """Format and validate one path from distribution and runtime fields.
 

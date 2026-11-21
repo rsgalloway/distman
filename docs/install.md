@@ -100,14 +100,19 @@ deployment command uses the packaged policy and resolves this root:
 
 Pure Python libraries are installed beneath
 `~/.local/distman/prod/tools/lib/python`, their commands beneath
-`~/.local/distman/prod/tools/bin`, and native packages beneath versioned
-package/runtime directories in `~/.local/distman/prod/tools`. Installation does not
-change the current shell. A simple POSIX activation for shared pure packages is:
+`~/.local/distman/prod/tools/bin`, and native packages beneath stable
+platform/architecture/Python runtime containers in `~/.local/distman/prod/tools`.
+For example, Linux x86_64 Python 3.11 uses:
 
-```bash
-export PYTHONPATH="$HOME/.local/distman/prod/tools/lib/python${PYTHONPATH:+:$PYTHONPATH}"
-export PATH="$HOME/.local/distman/prod/tools/bin:$PATH"
+```text
+~/.local/distman/prod/tools/linux/x86_64/python3.11/lib/python
+~/.local/distman/prod/tools/linux/x86_64/python3.11/bin
 ```
+
+Installation does not change the current shell. Activate an envstack environment
+that adds its shared and active-runtime paths to `PYTHONPATH` and `PATH`, then
+run `distman install` inside it. The [default example](examples.md) supplies that
+complete environment-first setup.
 
 Use an envstack example or studio policy before installing when that personal `prod`
 root is not the intended destination. Always preview a new policy with `--dryrun`.
@@ -125,10 +130,10 @@ variable expansion without assigning them package or deployment semantics.
 | `DEPLOY_ROOT` | Deployment root reported by the installer and used for deployment metadata | `${ROOT}/${ENV}` |
 | `TOOLS_ROOT` | Base directory used by the default package templates | `${DEPLOY_ROOT}/tools` |
 | `DISTMAN_SHARED_LIB_PATH` | Shared library import root for platform-independent wheels | See templates below |
-| `DISTMAN_RUNTIME_LIB_PATH` | Import path for a package/runtime variant | See templates below |
+| `DISTMAN_RUNTIME_LIB_PATH` | Shared import container for one platform/architecture/Python runtime | See templates below |
 | `DISTMAN_SHARED_BIN_PATH` | Executables from platform-independent wheels | `${TOOLS_ROOT}/bin` |
-| `DISTMAN_RUNTIME_BIN_PATH` | Executables for a package/runtime variant | See templates below |
-| `DISTMAN_TARGET_PATH` | Versioned publication boundary containing binary variants | See templates below |
+| `DISTMAN_RUNTIME_BIN_PATH` | Shared executable container for one runtime | See templates below |
+| `DISTMAN_TARGET_PATH` | Optional isolated binary package boundary | Unset |
 
 Policy is resolved in this order, with later values taking precedence:
 
@@ -197,17 +202,28 @@ Default path templates are:
 ```yaml
 all:
   TOOLS_ROOT: ${TOOLS_ROOT:-${DEPLOY_ROOT}/tools}
-  DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
   DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
-  DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
+  DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
   DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+  DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
+```
+
+These stable containers let an activated environment expose new packages without
+changing its search paths. `DISTMAN_TARGET_PATH` is absent by default. Configure it
+only for an advanced package/version-isolated layout; that layout also needs matching
+runtime library and bin templates and explicit envstack composition.
+
+An advanced isolated policy can use:
+
+```yaml
+all:
+  DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
+  DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
   DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
 ```
 
-Envstack expands `${DISTMAN_TARGET_PATH}` into the runtime library template first;
-[pathbase](https://rsgalloway.github.io/pathbase/) then formats its package and runtime
-tokens. Overriding the target template therefore also relocates the default runtime
-library path without repeating the package/version prefix.
+The environment must then add each selected package/version library and bin path
+explicitly. Distman does not choose which side-by-side version should be active.
 
 Path templates use brace-delimited tokens, expanded by [pathbase](https://rsgalloway.github.io/pathbase/):
 
@@ -231,10 +247,11 @@ Unresolved tokens cause installation to fail.
 Use `${VARIABLE}` for envstack variable expansion in environment values and
 `{token}` for [pathbase](https://rsgalloway.github.io/pathbase/) formatting in the `DISTMAN_*_PATH` templates.
 
-Pure wheels share an import root; binary wheels use runtime-specific paths.
-Paths must be absolute. Packages can share an identical publication root, but
-distinct roots must not nest inside one another. Shared roots require compatible
-package versions and contents across selected runtimes.
+Pure wheels share an import root; binary wheels share the selected runtime's
+library and bin containers. Paths must be absolute. Each wheel-owned package,
+module, metadata directory, data target, and command is published independently.
+Distinct containers must not nest inside managed targets, and packages sharing a
+container must remain compatible with that environment.
 
 Add the selected library roots to `PYTHONPATH` and bin directories to `PATH`.
 POSIX launchers use `python3` from PATH; Windows launchers use `python.exe`.
@@ -267,8 +284,12 @@ tools/bin/
 A package upgrade switches only that package's targets. Other packages and unmanaged
 neighbors in the shared container are left alone. Namespace package directories are
 ordinary containers too; their owned children are independent targets so several
-distributions can share a namespace. A binary package/version path remains one
-package-exclusive target containing its selected runtime layouts.
+distributions can share a namespace. Runtime-specific wheels use the same independent
+target model. Bundled native-library directories such as `.libs` or `.dylibs`
+are package-owned directory targets rather than namespace containers. Distman also
+maintains a structural link in the revision namespace so loader paths relative to a
+versioned extension module continue to resolve. An explicit isolated target instead
+keeps its runtime layouts together.
 
 Generated entrypoints can coexist in a shared bin: Linux/macOS use `tool`, Windows
 uses `tool.exe`. `--platform all` generates both forms, including when run on Linux.
@@ -278,7 +299,7 @@ package target already owned by another distribution is a collision. Unmanaged f
 with other names in a shared container are preserved.
 
 Dependency validation follows each package's recorded runtimes and considers all
-versions in package-exclusive binary roots. Adding Windows support for one package
+versions retained by explicit package-exclusive binary roots. Adding Windows support for one package
 does not assign Windows dependencies to an unrelated Linux-only application. A
 shared upgrade must still satisfy retained consumers on their recorded runtimes.
 Metadata checks do not guarantee application compatibility. Changing a recorded
@@ -304,9 +325,9 @@ all:
   TOOLS_ROOT: /etc/tools
 ```
 
-Pure packages use `/etc/tools/lib/python`; binary packages retain the default
-package/version/platform/architecture/Python hierarchy beneath `/etc/tools`.
-The installing user needs write access to the destination.
+Pure packages use `/etc/tools/lib/python`; binary packages use stable
+platform/architecture/Python containers beneath `/etc/tools`. The installing user
+needs write access to the destination.
 
 ### One flat root for one runtime
 
@@ -317,13 +338,12 @@ all:
   TOOLS_ROOT: /etc/tools
   DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
   DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/lib/python'
-  DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/lib/python'
   DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
   DISTMAN_RUNTIME_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
 ```
 
-The library and target templates match, while both bin templates select the same
-shared command container. Use this layout for exactly one platform, architecture,
+Both library templates match, while both bin templates select the same shared
+command container. Use this layout for exactly one platform, architecture,
 and Python runtime, for example:
 
 ```bash
@@ -345,7 +365,6 @@ all:
   TOOLS_ROOT: /studio/tools
   DISTMAN_SHARED_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
   DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
-  DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
   DISTMAN_SHARED_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
   DISTMAN_RUNTIME_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
 ```
@@ -393,8 +412,8 @@ package history. Shared container directories remain in place.
 
 For partial runtime removal, common library targets remain active while their central
 runtime selection is updated. Generated Windows or POSIX launchers are unlinked when
-no retained platform needs that launcher form. Binary package boundaries are revised
-only when other runtime layouts remain inside the same package/version target.
+no retained platform needs that launcher form. Explicit isolated package boundaries are
+revised only when other runtime layouts remain inside the same target.
 Dependencies are not automatically removed. Removal is rejected if it would break a
 retained package unless `--force` is supplied; force reports the affected dependents
 and leaves them installed. It never bypasses ownership, integrity, the writer lock,
@@ -416,10 +435,11 @@ Upgrades replace only the selected distribution's targets and reject ownership
 collisions, modified payloads, missing targets, and active links that differ from the
 central snapshot.
 
-Package-exclusive binary paths such as `tools/numpy/2.2.6` remain single versioned
-targets because all runtime layouts beneath them belong to that package version.
-Pure packages and shared commands instead use one link per package/module, metadata
-directory, data target, or command. Restoring one payload link manually is detected
+The default runtime containers use one link per package/module, metadata directory,
+data target, or command, just like the shared pure-Python container. An explicitly
+configured package-exclusive `DISTMAN_TARGET_PATH` remains a single versioned
+target containing that package's runtime layouts. Restoring one payload link manually
+is detected
 as a state conflict even when its bytes happen to match another revision. A future
 snapshot rollback command can select a recorded set of target revisions; it is not
 implemented by `install` or `uninstall`.

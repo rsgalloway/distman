@@ -37,7 +37,7 @@ Separate envstack environments are the normal way to select incompatible package
 sets or versions.
 
 The active environment must define stable library and command paths before packages
-are installed. The proposed default layout is:
+are installed. The default layout is:
 
 ```yaml
 DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
@@ -58,7 +58,7 @@ consumers before publication; activation itself does not solve packages.
 
 ## Installation policy
 
-`DISTMAN_TARGET_PATH` should no longer be present in the packaged default policy.
+`DISTMAN_TARGET_PATH` is not present in the packaged default policy.
 When it is absent, a runtime-specific wheel uses `DISTMAN_RUNTIME_LIB_PATH` as its
 publication container, with scripts published into `DISTMAN_RUNTIME_BIN_PATH`.
 This matches the existing independent-target behavior used by shared pure-Python
@@ -120,15 +120,11 @@ validation fails.
 - Envstack examples demonstrate default and custom layouts; Distman does not implement
   shell activation or deactivation.
 
-## Implementation sequence
+## Implementation status
 
-1. Make `DISTMAN_TARGET_PATH` optional and default runtime publication to
-   `DISTMAN_RUNTIME_LIB_PATH`.
-2. Change the packaged policy to stable per-runtime library and bin containers.
-3. Update composition, ownership, upgrade, uninstall, and collision tests for
-   independently versioned runtime targets.
-4. Preserve and test the explicit package/version-isolated policy.
-5. Update Distman policy documentation and move activation examples or their primary
-   maintenance to envstack.
-6. Validate live imports and entrypoints in activated Linux, macOS, and Windows
-   environments.
+- Implemented optional `DISTMAN_TARGET_PATH` and stable per-runtime defaults.
+- Runtime wheels decompose into independently versioned targets in the default layout.
+- The explicit package/version-isolated policy retains lifecycle coverage.
+- Distman policy and activation examples describe the environment-first workflow.
+- Unit coverage validates install, import, entrypoints, upgrade, and uninstall.
+- Linux, macOS, and Windows CI validation remains required before release.
