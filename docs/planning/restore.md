@@ -53,9 +53,12 @@ recovery able to repair an interrupted restore.
    contents.
 6. Validate every required revision record, retained payload, destination boundary,
    and current active link. Refuse external changes instead of overwriting them.
-7. Present the full plan and ask for confirmation unless `--yes` was supplied.
-8. Publish through the existing target journal, creating a new incremental snapshot.
-9. Update the epoch token and preserve normal interruption recovery behavior.
+7. Reconstruct the complete proposed package state from selected ownership records.
+   Validate paired library/scripts records, wheel/runtime compatibility, and all
+   applicable dependencies for every recorded runtime before changing any link.
+8. Present the full plan and ask for confirmation unless `--yes` was supplied.
+9. Publish through the existing target journal, creating a new incremental snapshot.
+10. Update the epoch token and preserve normal interruption recovery behavior.
 
 A restore with no selection changes succeeds without creating another snapshot.
 Multiple target links are not globally atomic to readers; the existing per-target
@@ -74,10 +77,14 @@ retained snapshot needs, or explicitly expire that snapshot first. `uninstall
 --delete` and future pruning behavior must share this retention contract before
 restore can promise durable historical availability.
 
-Restoration reproduces recorded target selections. It does not recover manually
-edited file bytes, delete untracked files, or certify that unrelated contents are
-unchanged. A separate status or audit operation can compare recorded inventories and
-optional audit manifests against disk before or after restoration.
+Restoration reproduces recorded target selections. Before publication, package
+selections must form a compatible dependency state; a historically recorded snapshot
+is not assumed valid when required payloads or metadata have since been deleted.
+Dependency or compatibility failure leaves every active link unchanged. Restoration
+does not recover manually edited file bytes, delete untracked files, or certify that
+unrelated contents are unchanged. A separate status or audit operation can compare
+recorded inventories and optional audit manifests against disk before or after
+restoration.
 
 ## Timestamp selection
 
@@ -101,6 +108,9 @@ Tests must cover:
 - additions, replacements, and removals in one operation;
 - a no-op restore;
 - missing revision records or retained payloads;
+- missing, incompatible, or version-conflicting package dependencies, with no link
+  changes before failure;
+- paired library and scripts records that select different package revisions;
 - modified, missing, unmanaged, or externally relinked destinations;
 - pending recovery work and writer-lock serialization;
 - interruption during restoration followed by `distman recover`;

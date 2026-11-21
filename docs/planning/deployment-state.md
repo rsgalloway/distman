@@ -35,9 +35,11 @@ costs without rescanning contents. Retention must preserve payload revisions and
 metadata referenced by retained snapshots; ordinary pruning must not invalidate
 history silently.
 
-A future whole-root rollback should create a new history entry selecting an older
-snapshot. It is distinct from recovering an interrupted publication and is specified
-in the [deployment restoration plan](restore.md). Multiple link
+Planned snapshot restoration creates a new history entry selecting an older
+effective snapshot; it never moves the current pointer backward. Before any link
+change it must validate the complete selected package dependency and runtime state.
+It is distinct from recovering an interrupted publication and is specified in the
+[deployment restoration plan](restore.md). Multiple link
 switches are not globally atomic to readers; atomic application-wide visibility
 would require another activation layout. POSIX replaces each link atomically.
 Windows directory links require unlinking the old link before renaming the new
@@ -71,9 +73,11 @@ It publishes individual files and directories and records unlinks with a null ta
 selection. Revision records reference payloads in the existing sibling `versions/`
 layout and contain the target inventory plus package ownership/provenance state. New
 package publications write no embedded `.distman-install.json` receipt. Shared
-library and bin paths are ordinary containers; package/module, metadata, data, and
-command children are independent targets. Package-exclusive binary roots remain one
-target containing their runtime layouts.
+library and bin paths are ordinary containers; package/module, metadata,
+data, and command children are independent targets. The current default keeps binary
+wheels in package-exclusive roots. The next policy slice makes stable environment
+runtime library/bin paths the default and keeps package-exclusive roots as an explicit
+custom policy.
 
 A snapshot contains schema version, ID, UTC creation time, parent ID, coverage, and
 changed destination-to-revision-record selections. Newer changes override parent

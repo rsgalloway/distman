@@ -1,8 +1,9 @@
-# Installation roadmap: recipes and runtime environments
+# Installation roadmap: environment-scoped packages and integrations
 
-The wheel installer is implemented; named environments, recipes, and catalog
-acquisition are planned. Installation uses explicit package requirements and path
-policy rather than inferring packages from arbitrary envstack variables.
+The wheel installer is implemented. The next policy change makes an already-active
+envstack environment the normal installation boundary and gives runtime-specific
+wheels stable environment paths. Recipes, catalog acquisition, and custom package
+integrations remain separate future work.
 
 ## Implementation status
 
@@ -19,14 +20,15 @@ policy rather than inferring packages from arbitrary envstack variables.
 | Retained dependency validation | Implemented | Configured runtime-root discovery, recorded target scopes, transitive shared dependencies, conflict rejection |
 | Dry run and revision publication | Implemented with limits | No deployment writes on preview; exception rollback and persisted recovery for package publication; no global cross-root transaction |
 | Deployment list/status and metadata consolidation | In progress | New package metadata is centralized; list/status and migration of legacy dist/embedded records remain |
-| envstack activation | Examples implemented | Default, flat, and NumPy layouts; no automatic environment generation |
-| `--env` environment installation / creation | Not implemented | Reserved flag rejects use; CLI meaning and isolation contract remain unresolved |
+| Environment-first installation | Planned | Envstack owns activation; stable runtime library/bin paths and default-policy changes remain |
+| `--env` environment installation / creation | Not planned in this slice | Active envstack policy selects the deployment; the reserved flag should be removed or reconsidered separately |
 | Recipe selection, versioned environment files, catalog fetching | Proposed | No `--recipe` implementation or validated catalog releases |
 | Archive/vendor acquisition | Proposed | Archive and vendor-specific acquisition need separate implementations |
 
-The reserved `--env` option has no implementation. Installing an existing envstack
-environment and creating an isolated environment are different operations; settle
-the distinction before assigning that flag a meaning.
+The reserved `--env` option has no implementation and is not required for the
+environment-first model. Envstack selects the environment before Distman starts.
+Environment creation, if added later, is a separate operation and must not be
+introduced by silently changing the reserved flag's meaning.
 
 ## Validation and remaining checks
 
@@ -64,7 +66,8 @@ Validation evidence and remaining tooling work:
 - [ ] Add a Black/isort/flake8 CI gate; the current workflow runs pytest only.
 - [ ] Confirm live NumPy reinstall idempotency; fixture idempotency is already covered.
 
-Named environments remain follow-up work, outside the wheel-installer delivery boundary.
+Environment-scoped runtime paths are the next installer policy slice. Shell activation
+and reusable environment examples belong to envstack rather than a Distman subcommand.
 
 Recipe/catalog/archive work below remains proposed follow-up work. No new
 manifest format, package solver, or hosted registry is required for the wheel installer.
@@ -73,8 +76,9 @@ manifest format, package solver, or hosted registry is required for the wheel in
 
 The agreed contract uses the selected deployment's receipts as installed state.
 Configuration through ENVPATH, distman.env, and active root/path overrides selects
-that deployment. Packages do not need to be activated or importable by the Python
-interpreter running distman. Development, test, production, and project deployments
+that deployment. The environment should be selected before installation, but Distman
+does not infer installed state from the running interpreter's imports or `sys.path`.
+Development, test, production, and project deployments
 may contain different packages and versions. Distinct names alone do not isolate
 state: configurations pointing at the same library/bin roots share ownership.
 
@@ -93,11 +97,12 @@ pip tooling without introducing a separate solver.
 
 Shared upgrades replace library contents in DISTMAN_SHARED_LIB_PATH and generated
 entrypoints in DISTMAN_SHARED_BIN_PATH together, preserving supported launcher
-variants and removing obsolete commands. Binary upgrades install into the configured
-package/version boundary and its runtime library/bin paths, retaining older
-version roots. Neither operation changes PYTHONPATH, PATH, package-version
-environment variables, or envstack files automatically. Activation selects the
-binary version separately.
+variants and removing obsolete commands. Under the proposed default policy, runtime
+upgrades switch independently managed targets inside the active environment's stable
+runtime library and bin containers. Distman does not change PYTHONPATH, PATH, or
+envstack files; the environment defines those stable paths before installation. An
+explicit DISTMAN_TARGET_PATH retains package/version-isolated behavior and requires
+separate version selection by the environment.
 
 Implementation and acceptance work:
 
@@ -107,8 +112,9 @@ Implementation and acceptance work:
 - Preserve compatible deployed versions during pip resolution, including transitive
   dependencies. Document how version preferences are represented and how resolution
   changes them when a request requires it.
-- For multiple installed binary versions, define deterministic reuse or an explicit
-  ambiguity diagnostic; do not infer the active application version from installation.
+- Under an explicit package/version-isolated policy, define deterministic reuse or
+  an ambiguity diagnostic for multiple installed binary versions; do not infer the
+  active application version from installation.
 - Preserve explicit requirements, constraints, target compatibility, and local-project
   rebuild behavior. An installed version does not justify skipping changed local source.
 - Test no-upgrade installs when a newer wheel exists; explicit upgrades/downgrades;
@@ -382,8 +388,9 @@ The following work needs separate tracking and is not claimed as implemented:
 - Migrating legacy dist publication to journaled recovery, full-root rollback,
   metadata reconstruction, and optional audits. `recover` handles interrupted
   package publication; it is not a general backup or repair command.
-- Host source-build fallback for named packages, recipe/catalog acquisition,
-  named environments, and automatic activation-file generation.
+- Host source-build fallback for named packages and recipe/catalog acquisition.
+  Environment-scoped runtime paths are planned below; Distman activation and automatic
+  activation-file generation are no longer planned.
 - Broader Windows launcher checks, network-share validation, and lint enforcement
   in CI. Passing local or native CI tests do not certify network filesystem durability.
 
@@ -482,129 +489,83 @@ The deployed layout and selection convention need validation before implementati
 this plan does not assume envstack understands `numpy@2.2.6` includes. Package
 versions, recipe revisions, and distman deployment revisions remain distinct.
 
-## Runtime environments
+## Environment-first runtime policy
 
-Use an ordinary package environment file such as numpy.env: the package version has an overridable
-default, the root incorporates that version, and platform-specific PYTHONPATH
-entries use runtime variables. Python version can be evaluated at activation;
-the `python` executable used must correspond to the application's interpreter.
-Embedded applications may need explicit runtime configuration.
+Envstack selects and activates the environment before Distman runs:
 
-Distman's existing [installer variable contract](../install.md#destinations) defines
-its roots, path templates, and override precedence. Recipes must use that policy
-rather than inventing independent deployment roots. Any new built-in variables
-must document their meaning, defaults, scope, and precedence.
+```bash
+envstack dev
+distman install numpy
+```
 
-Envstack remains an environment-variable tool. No package resolver, new envstack
-manifest, or package-specific envstack behavior is required. Planned environment generation would produce
-routine templates from configured installation paths; maintainers can author
-application-specific settings. Include architecture and the current lib/python
-suffix in generated paths.
+The active values of `ENV`, `DEPLOY_ROOT`, `TOOLS_ROOT`, and `DISTMAN_*` select the
+managed state and installation paths. Distman must not implement a second shell
+activation layer, generate package env files for ordinary wheels, or silently choose
+another environment after a conflict.
 
-Application authors still select includes and version overrides. Template updates
-must not overwrite user customization without a defined ownership policy. Also,
-the existing shared pure-Python root permits one active version per distribution;
-versioned recipes do not create application dependency isolation.
+A normal environment represents one compatible platform, architecture, and Python
+runtime and exposes one active version of each distribution. Separate environments
+are the default way to use incompatible package sets. Stable container paths make
+newly installed packages visible without editing or reloading the environment:
 
-## Shared libraries, scripts, and activation policy
+```yaml
+DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
+DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
+```
 
-Keep shared pure-Python packages as the default policy. A shared root represents
-one compatible environment: one active version per distribution, compatible
-requirements and supported runtimes, and no conflicting files or command names.
-Its libraries and entrypoints must upgrade and roll back together. Compatibility
-is an operator policy backed by metadata checks, not a guarantee that arbitrary
-applications or native dependencies work together. Pure wheel tags alone do not
-prove compatibility with every Python version or platform-specific launcher.
-Validation follows each package's recorded targets and reachable dependencies;
-adding Windows cowsay does not require Windows dependencies for Linux-only sview.
-Shared upgrades must still satisfy existing consumers on their recorded targets.
+The envstack environment adds its resolved shared and active-runtime library paths
+to `PYTHONPATH` and its bin paths to `PATH`. It must also select a compatible Python
+interpreter. Distman formats runtime tokens during installation and publishes every
+wheel-owned package, module, metadata directory, data target, and command as an
+independently versioned target in the corresponding stable container.
 
-Users may instead configure package/version-specific pure roots or one shared
-root per runtime. Do not require long per-package PATH and PYTHONPATH lists for
-the default shared layout. Recipes must honor configured paths, not assume a
-single deployment layout.
+`DISTMAN_TARGET_PATH` becomes optional and is removed from packaged defaults. When
+absent, runtime library publication uses `DISTMAN_RUNTIME_LIB_PATH` as its boundary.
+Generated and wheel-provided scripts use `DISTMAN_RUNTIME_BIN_PATH`. Existing
+ownership, collision, dependency, journaling, and rollback checks apply to each
+independent target.
 
-Implemented script locations, alongside the existing import layout:
+An explicit target path preserves the current side-by-side package/version model:
 
-| Payload | Import directory | Scripts directory |
-|---|---|---|
-| Shared pure Python | `{TOOLS_ROOT}/lib/python` | `{TOOLS_ROOT}/bin` |
-| Binary/runtime-specific | `${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python` | `${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin` |
+```yaml
+DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
+DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
+```
 
-`DISTMAN_TARGET_PATH` defaults to `{TOOLS_ROOT}/{package}/{version}`. Referencing
-it as `${DISTMAN_TARGET_PATH}` avoids repeated layout definitions: envstack expands
-the variable first, then pathbase formats package/runtime tokens. The runtime
-library template uses this composition; recursive pathbase formatting is not needed.
-`DISTMAN_SHARED_BIN_PATH` and `DISTMAN_RUNTIME_BIN_PATH` select scripts from shared
-and runtime-specific wheels respectively. They apply to generated console/GUI
-entrypoints and wheel-provided scripts, including local packaging projects without
-dist.json. Libraries, scripts, metadata, resources, and other wheel contents do not
-require an additional manifest.
+This advanced policy intentionally requires user-authored envstack composition to
+select package versions and their dependency paths. Distman must not infer an active
+version from the newest directory. Direct install, uninstall, list, status, and
+restore still use centralized ownership under the selected `DEPLOY_ROOT`.
 
-Generated entrypoints support `--platform all` from a Linux host: POSIX and Windows
-launchers coexist in the shared bin. Sequential target additions preserve the
-existing variants; upgrades regenerate all recorded variants and remove obsolete
-commands. Windows launcher ZIP timestamps are normalized for idempotency. This does
-not translate arbitrary wheel-provided scripts between platforms; conflicting
-script payloads still need separate paths. Native Windows console execution is covered by CI; GUI execution and broader
-launcher scenarios remain validation items.
+Generated entrypoints must continue to support compatible POSIX and Windows forms.
+Sequential target additions preserve existing variants; upgrades regenerate recorded
+variants and remove obsolete commands. Runtime-specific commands live in the stable
+runtime bin by default, so adding another package requires no PATH update.
 
-Runtime environment files add the resolved import directory to PYTHONPATH and the
-resolved scripts directory to PATH. For shared pure packages, a common environment
-included by applications can add `${TOOLS_ROOT}/lib/python` and `${TOOLS_ROOT}/bin`
-once. A studio's distman.env can carry those settings if used for runtime
-activation. Binary package environments select package version, platform,
-architecture, and Python runtime. Add the scripts directory,
-not TOOLS_ROOT itself, and never export an unresolved artifact template to PATH.
-A matching Python interpreter must still be available to launch the scripts.
+Ordinary wheel installation does not write `.env` files. Additional package variables,
+plugin paths, license configuration, non-wheel acquisition, and other custom
+integration remain separate work. Envstack should maintain the canonical activation
+examples; Distman documents the policy variables it consumes.
 
-Loading distman.env as installation policy does not activate the shell. Distman's
-deployable `env/distman.env` adds only `${DEPLOY_ROOT}/bin` and
-`${DEPLOY_ROOT}/lib/python`. Keeping it outside the repository root prevents source
-checkout discovery from silently selecting that deployment policy. The default example's tools.env adds
-DISTMAN_SHARED_LIB_PATH and DISTMAN_SHARED_BIN_PATH; the flat example carries those
-activation settings in default.env. Installing a package does not add these paths
-to the caller's shell.
+Implementation and validation work:
 
-Implementation boundary: shared library and bin paths are ordinary containers. Each
-pure package/module, metadata directory, data target, and command is independently
-versioned and linked. Binary runtime scripts inside `DISTMAN_TARGET_PATH` share that
-package/version target unless policy places them in an external bin container.
-Activation is not globally atomic across targets, but interruption is recoverable
-from persisted journals. Legacy dist publication is not yet journaled. Unmanaged
-neighbor files are allowed in containers; collisions at the same target path fail.
-General migration from legacy whole-root installer receipts remains future work.
+- Make `DISTMAN_TARGET_PATH` optional in policy and planning code.
+- Change the packaged fallback to stable per-runtime library and bin containers.
+- Decompose runtime wheels into independent managed targets when no isolated boundary
+  is configured.
+- Preserve the explicit package/version boundary and test multiple installed versions.
+- Validate upgrades, downgrades, collisions, uninstall, `--delete`, dependency checks,
+  snapshots, interrupted recovery, and idempotency in both layouts.
+- Test imports and entrypoints from active envstack environments on Linux, macOS, and
+  Windows, including paths with spaces and different Python runtimes.
+- Remove or separately redesign the unused `--env` flag; do not make it an implicit
+  activation command.
 
-## Named environments and conflict recovery (follow-up)
-
-Shared/runtime bin deployment is complete. The next feature proposal is an explicit
-isolated-install and activation workflow; it is follow-up work outside the initial wheel installer. Candidate interfaces are `distman install --env NAME` and
-an environment-creation command; settle the CLI before implementation. The existing
-reserved --env flag is not yet functional and must not silently change meanings.
-
-Distman installs and validates files; envstack composes ordinary environment
-variables. Named environments should use separate managed library/bin roots and
-produce an envstack file for those roots, with no third user-authored manifest.
-Record ownership in internal deployment receipts, keep distman.env as path policy,
-and honor a project's optional dist.json custom targets.
-
-A conflict with retained shared dependencies must leave the deployment unchanged,
-report the requested and conflicting versions, and suggest an explicit isolated
-installation. Never silently isolate or choose another environment. The resulting
-envstack file must be discoverable through a documented ENVPATH configuration and
-come with an exact activation/launch command. Support direct PyPI installs and
-local projects as well as future recipes; users must not author path templates
-per dependency.
-
-Specify environment names/locations, root overrides, existing-file ownership,
-activation discovery, generated-config updates, and coordinated rollback.
-Do not modify studio default.env or rely on missing-stack fallback implicitly.
-A distinct root alone is not interpreter isolation: inherited shared PYTHONPATH
-entries and interpreter site-packages can still expose incompatible dependencies.
-Decide whether the workflow filters inherited paths or optionally provisions a
-virtual environment, and state its isolation guarantees. Test conflict recovery,
-imports and entrypoints, explicit interpreter selection, and unchanged shared
-packages before considering this milestone complete.
+See [environment-first installation](activation.md) for the policy decision and
+acceptance criteria.
 
 ## Replacing custom acquisition scaffolding
 

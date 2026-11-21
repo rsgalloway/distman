@@ -1,174 +1,134 @@
-# Environment activation
+# Environment-first installation
 
-## Goal
+## Decision
 
-Distman should make an installed environment as easy to enter and leave as a
-virtualenv or Conda environment. Installation selects and publishes files;
-activation selects the deployment policy and asks envstack to compose the runtime
-environment. Envstack remains responsible for environment-variable composition,
-while Distman defines the paths and package conventions it owns.
+Envstack owns environment selection, shell activation, command execution, nesting,
+and restoration. Distman should not add `activate` or `deactivate` commands that
+wrap those responsibilities.
 
 The canonical interactive workflow is:
 
 ```bash
-distman activate <env>
-lss
-distman deactivate
+envstack dev
+distman install numpy
 ```
 
-For example:
+The activated environment supplies `ENV`, `DEPLOY_ROOT`, `TOOLS_ROOT`, and any
+`DISTMAN_*` path-policy overrides. Distman already gives active values precedence,
+so install, uninstall, dist, undist, recovery, status, and restoration can operate
+on the selected environment without a second activation layer.
+
+Automation can use envstack's existing command execution form:
 
 ```bash
-distman activate foobar
+envstack dev -- distman install numpy --yes
 ```
 
-Automation should use the same explicit environment name without changing the
-calling shell:
+Envstack should maintain the reusable activation examples and shell behavior.
+Distman documents the variables it consumes and reports the effective deployment
+root and target paths.
 
-```bash
-distman activate foobar -- lss
-```
+## Environment contract
 
-## Shell model
+An environment represents one compatible platform, architecture, and Python
+runtime unless its policy explicitly defines a broader matrix. Like a virtualenv
+or Conda environment, it normally exposes one active version of each distribution.
+Separate envstack environments are the normal way to select incompatible package
+sets or versions.
 
-A normal executable cannot change its parent shell. True virtualenv/Conda-style
-activation therefore requires shell integration rather than pretending that the
-Python process can export variables after it exits.
-
-Envstack already provides command execution, an interactive environment shell,
-`--export`, `--clear`, and the `export_env_to_shell`, `export`, and `clear` Python
-APIs. Distman should delegate those generic operations rather than implement a
-second activation engine. Its shell hook should only resolve the Distman
-environment, supply its managed variables to envstack, and evaluate envstack's
-result. Installation instructions can offer one-time shell setup comparable to
-`conda init`. Users who do not install the hook can still run a command or use
-envstack's existing interactive subshell.
-
-The initial shell support should cover Bash and Zsh on POSIX and PowerShell on
-Windows. Cmd support can follow if envstack can represent restoration safely.
-Shell output must quote values using the target shell's rules; hand-built generic
-quoting is not sufficient. Envstack's current export/clear implementation needs
-hardening before Distman relies on it for in-process activation: it records only
-one `_ES_OLD_*` layer, does not distinguish every unset and empty value, and emits
-some values without robust shell quoting. These are general envstack concerns and
-should be fixed there, with Distman consuming the improved API.
-
-Activation must save the previous values of every variable it changes. Deactivation
-restores those exact values, including whether a variable was originally unset.
-Nested activation should use a stack so leaving an inner environment restores the
-outer environment. Repeated activation of the current environment should be
-idempotent.
-
-## Environment selection
-
-`distman activate <env>` should resolve the explicit environment name through the
-same policy boundary as install, list, status, and uninstall. In the default policy,
-the name supplies `ENV`, producing `${ROOT}/${ENV}`. An explicit deployment-root
-option should remain available for project and studio layouts where a short
-environment name is ambiguous.
-
-Selection order should be consistent across commands:
-
-1. The environment name and explicit deployment-root or policy options.
-2. Active `ROOT`, `DEPLOY_ROOT`, `TOOLS_ROOT`, and `DISTMAN_*` overrides.
-3. A discoverable Distman policy loaded through envstack.
-4. Packaged standalone defaults.
-
-The explicit positional name wins over an inherited `ENV` value. The command must
-report the selected deployment root before entering it. Missing, ambiguous, or
-incompatible environments should fail with a diagnostic that shows the policy
-inputs and expected location.
-
-## Persisted activation descriptor
-
-An installation needs to retain enough resolved policy to reproduce its shared
-runtime paths later. That descriptor belongs in centralized deployment metadata
-beneath `.distman/`; it should not introduce package manifests or scatter generated
-`.env` files through installed package roots.
-
-The descriptor should record at least:
-
-- schema version and deployment-root identity;
-- environment name and effective policy source;
-- shared library and command paths;
-- unresolved runtime path templates used by binary packages;
-- the variables Distman owns and their resolved values;
-- creation/update provenance needed by status and diagnostics.
-
-Secrets, package-index credentials, and unrelated inherited environment variables
-must never be persisted. Updating the descriptor belongs in the same deployment
-operation as package publication so activation never observes half-written policy.
-Existing project-owned envstack files remain authoritative and can be referenced
-rather than copied.
-
-The exact record schema and interaction with deployment snapshots need design before
-implementation. Activation metadata should participate in status and recovery, but
-ordinary package uninstall must not remove the environment descriptor while other
-packages remain.
-
-## Runtime composition
-
-For the default shared layout, activation adds:
+The active environment must define stable library and command paths before packages
+are installed. The proposed default layout is:
 
 ```yaml
-PYTHONPATH: ${DISTMAN_SHARED_LIB_PATH}:${PYTHONPATH}
-PATH: ${DISTMAN_SHARED_BIN_PATH}:${PATH}
+DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
+DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
 ```
 
-This makes pure-Python libraries and their entrypoints available together. Distman
-must avoid duplicating path entries during repeated or nested activation.
+The corresponding envstack environment adds its resolved shared and active-runtime
+paths to `PYTHONPATH` and `PATH`. Because those container paths remain stable,
+installing another wheel does not require editing or reloading the environment.
+Distman publishes each wheel-owned package, module, metadata directory, data target,
+and command independently inside those containers.
 
-Runtime-specific binary packages cannot all be activated at once merely because
-they are installed. Their platform, architecture, Python runtime, and package
-version must be selected through package environments or recipes. Activation should
-compose those envstack environments and reject incompatible selections with a clear
-explanation. It should not guess a binary version from the newest directory on disk.
+The environment must select a Python interpreter compatible with its runtime path.
+Distman validates wheel tags, `Requires-Python`, recorded dependencies, and retained
+consumers before publication; activation itself does not solve packages.
 
-## Command behavior
+## Installation policy
 
-The planned commands are:
+`DISTMAN_TARGET_PATH` should no longer be present in the packaged default policy.
+When it is absent, a runtime-specific wheel uses `DISTMAN_RUNTIME_LIB_PATH` as its
+publication container, with scripts published into `DISTMAN_RUNTIME_BIN_PATH`.
+This matches the existing independent-target behavior used by shared pure-Python
+packages.
 
-| Command | Behavior |
-| --- | --- |
-| `distman activate <env>` | With the shell hook, modify the current shell and record restoration state |
-| `distman activate <env> -- COMMAND` | Run one command in the selected environment and return its status |
-| `distman activate <env> --show` | Display the selected root, policy sources, and resulting managed variables |
-| `distman deactivate` | Restore the preceding environment through the shell hook |
+An explicit `DISTMAN_TARGET_PATH` remains an advanced opt-in for isolated
+package/version roots:
 
-Without a shell hook, interactive activation should launch envstack's existing
-activated subshell or print a concise setup command. It must not silently claim that
-the parent shell was changed. Command execution should use envstack's Python API so
-Distman can preserve exit codes, signals, logging, and platform behavior without
-depending on discovery of an `envstack` executable in PATH.
+```yaml
+DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
+DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
+```
 
-Keyboard interrupts and termination signals should reach the child command. POSIX
-can replace the wrapper process when appropriate; Windows needs equivalent child
-process and exit-code handling. An interactive subshell should use the user's
-configured shell (`SHELL` or `COMSPEC`) and mark the active Distman environment in
-the prompt only through normal envstack composition.
+That policy intentionally permits side-by-side package versions. Users choosing it
+must compose the selected package and dependency paths into their envstack
+environments. Distman must not guess which installed version should be active.
+
+## Environment files
+
+Ordinary wheel installation must not generate or modify user-authored `.env` files.
+The environment's stable paths already make standard Python libraries and commands
+available. Distman should not infer shell configuration from wheel contents.
+
+Packages needing additional runtime variables, plugin paths, license settings,
+non-wheel acquisition, or other custom integration remain separate future work.
+Those integrations may publish ordinary envstack files, but they are not required
+for direct PyPI wheel installation.
+
+## Policy discovery and diagnostics
+
+The selected environment is determined before Distman starts. Policy precedence
+remains:
+
+1. Active `ROOT`, `ENV`, `DEPLOY_ROOT`, `TOOLS_ROOT`, and `DISTMAN_*` variables.
+2. A discoverable `distman.env` loaded through envstack.
+3. Packaged standalone defaults.
+
+Distman must report the effective deployment root. Dry runs and future diagnostic
+commands should also show resolved shared/runtime containers and policy sources.
+It must not silently create or activate another environment when dependency
+validation fails.
 
 ## Acceptance criteria
 
-- A standalone `pip install distman` followed by package installation can use
-  `distman activate <env>` without requiring the user to author an envstack file.
-- Bash, Zsh, and PowerShell can activate and deactivate while restoring exact prior
-  values.
-- `distman activate <env> -- COMMAND` works without shell initialization and
-  returns the command's exit status.
-- Shared libraries and entrypoints are usable immediately after activation.
-- Nested activation, repeated activation, paths containing spaces, unset variables,
-  and interrupted commands are covered on Linux, macOS, and Windows.
-- Custom studio policy and project-owned envstack files remain composable and
-  inspectable; Distman does not hide which sources produced the environment.
-- Binary package activation remains explicit and compatibility-checked.
-- Install, list, status, uninstall, and activate resolve the same deployment when
-  given the same environment name and policy inputs.
+- Running `distman install PACKAGE` inside an envstack environment installs into
+  that environment's configured deployment and runtime paths.
+- Pure and runtime-specific wheels are importable without generated package env files.
+- Console entrypoints are available through stable environment bin paths.
+- One active package version per compatible environment is the default policy.
+- Separate environments can contain different package versions without sharing
+  ownership accidentally.
+- The package/version-isolated layout remains available through explicit custom policy.
+- Install, uninstall, list, status, restore, dist, and undist resolve the same active
+  deployment policy.
+- Dependency and compatibility failures leave active targets unchanged and recommend
+  selecting or creating another envstack environment when appropriate.
+- Linux, macOS, and Windows layouts and path separators are covered.
+- Envstack examples demonstrate default and custom layouts; Distman does not implement
+  shell activation or deactivation.
 
 ## Implementation sequence
 
-1. Define named-environment resolution and the centralized activation descriptor.
-2. Implement noninteractive `activate <env> -- COMMAND` and `activate <env> --show`.
-3. Harden envstack's shell quoting, unset/empty restoration, and nested state model.
-4. Add thin Bash/Zsh hooks and `deactivate`, followed by PowerShell.
-5. Delegate interactive subshell behavior to envstack for users without a hook.
-6. Integrate package recipes and runtime-specific envstack environments.
+1. Make `DISTMAN_TARGET_PATH` optional and default runtime publication to
+   `DISTMAN_RUNTIME_LIB_PATH`.
+2. Change the packaged policy to stable per-runtime library and bin containers.
+3. Update composition, ownership, upgrade, uninstall, and collision tests for
+   independently versioned runtime targets.
+4. Preserve and test the explicit package/version-isolated policy.
+5. Update Distman policy documentation and move activation examples or their primary
+   maintenance to envstack.
+6. Validate live imports and entrypoints in activated Linux, macOS, and Windows
+   environments.

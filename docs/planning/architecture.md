@@ -113,9 +113,28 @@ model. `dist` reads repository-owned filesystem targets, Git state, and transfor
 `install` resolves Python distributions, dependency metadata, runtime compatibility,
 and generated entrypoints. Both should converge on shared locking, target publication,
 content matching, centralized metadata, recovery, and logging rather than developing
-separate filesystem semantics. A package-provided `.env` file remains ordinary content:
-a future recipe or wheel integration may select and publish it, while envstack remains
-responsible for composing it at runtime.
+separate filesystem semantics. Envstack selects and activates the environment before
+Distman runs. Ordinary wheels use stable environment library/bin containers and do
+not require generated package env files. A package-provided `.env` file remains
+ordinary content for a future custom integration; envstack remains responsible for
+composing it at runtime.
+
+
+## Environment-scoped runtime policy (proposed)
+
+The next installer policy slice removes `DISTMAN_TARGET_PATH` from packaged defaults.
+When the variable is absent, runtime-specific wheels use
+`DISTMAN_RUNTIME_LIB_PATH` as their publication container and decompose into the
+same independent target model as shared pure-Python wheels. Scripts use the stable
+`DISTMAN_RUNTIME_BIN_PATH`. An explicit `DISTMAN_TARGET_PATH` preserves the current
+package/version-isolated boundary for custom policies.
+
+Distman consumes active envstack policy but does not activate shells or edit
+user-authored environment files. Separate environments are the normal compatibility
+boundary and can select different package versions. Snapshot restoration must rebuild
+and validate the complete recorded dependency/runtime state before publishing any
+historical selection. See the [environment-first plan](activation.md) and
+[deployment restoration plan](restore.md).
 
 ## Refactoring direction (proposed)
 
