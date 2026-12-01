@@ -56,21 +56,33 @@ The environment must select a Python interpreter compatible with its runtime pat
 Distman validates wheel tags, `Requires-Python`, recorded dependencies, and retained
 consumers before publication; activation itself does not solve packages.
 
+### Runtime metadata
+
+The remaining setup friction is selecting the active platform, normalized
+architecture, and Python major/minor for envstack's concrete `PYTHONPATH` and
+`PATH` values. The preferred follow-up is for envstack to expose reserved,
+normalized runtime metadata as proposed in its runtime-metadata issue. The default
+environment can then derive its concrete runtime paths without command substitution,
+`ALLOW_COMMANDS`, or manually exported `PYVERSION` and `PYARCH`.
+
+The Python value must describe the interpreter selected by the activated environment,
+not an unrelated interpreter used to run envstack. Until that contract exists, the
+examples accept explicit runtime values. This is environment-level setup and does
+not justify generating one env file per installed package.
+
 ## Installation policy
 
-`DISTMAN_TARGET_PATH` is not present in the packaged default policy.
-When it is absent, a runtime-specific wheel uses `DISTMAN_RUNTIME_LIB_PATH` as its
-publication container, with scripts published into `DISTMAN_RUNTIME_BIN_PATH`.
-This matches the existing independent-target behavior used by shared pure-Python
-packages.
+A runtime-specific wheel uses `DISTMAN_RUNTIME_LIB_PATH` as its publication
+container, with scripts published into `DISTMAN_RUNTIME_BIN_PATH`. The packaged
+defaults are stable per-runtime containers and use the same independent-target
+behavior as shared pure-Python wheels.
 
-An explicit `DISTMAN_TARGET_PATH` remains an advanced opt-in for isolated
-package/version roots:
+Package/version isolation remains an advanced opt-in encoded directly in those
+runtime templates:
 
 ```yaml
-DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
-DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
-DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
+DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 
 That policy intentionally permits side-by-side package versions. Users choosing it
@@ -81,7 +93,8 @@ environments. Distman must not guess which installed version should be active.
 
 Ordinary wheel installation must not generate or modify user-authored `.env` files.
 The environment's stable paths already make standard Python libraries and commands
-available. Distman should not infer shell configuration from wheel contents.
+available, including transitive dependencies installed into those containers.
+Distman should not infer shell configuration from wheel contents.
 
 Packages needing additional runtime variables, plugin paths, license settings,
 non-wheel acquisition, or other custom integration remain separate future work.
@@ -106,7 +119,8 @@ validation fails.
 
 - Running `distman install PACKAGE` inside an envstack environment installs into
   that environment's configured deployment and runtime paths.
-- Pure and runtime-specific wheels are importable without generated package env files.
+- Pure and runtime-specific wheels and their dependencies are importable without
+  generated package env files.
 - Console entrypoints are available through stable environment bin paths.
 - One active package version per compatible environment is the default policy.
 - Separate environments can contain different package versions without sharing
@@ -122,9 +136,9 @@ validation fails.
 
 ## Implementation status
 
-- Implemented optional `DISTMAN_TARGET_PATH` and stable per-runtime defaults.
-- Runtime wheels decompose into independently versioned targets in the default layout.
-- The explicit package/version-isolated policy retains lifecycle coverage.
+- Implemented stable per-runtime defaults with no package-specific environment files.
+- Runtime wheels decompose into independently versioned targets in every layout.
+- Package/version isolation is expressed through custom runtime path templates.
 - Distman policy and activation examples describe the environment-first workflow.
 - Unit coverage validates install, import, entrypoints, upgrade, and uninstall.
 - Linux, macOS, and Windows CI validation remains required before release.

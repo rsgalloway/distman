@@ -19,7 +19,7 @@ and remaining architectural constraints.
 | `install/ownership.py` | Package compatibility and dependency validation | Central records are primary; legacy embedded receipt reads remain transitional |
 | `inventory.py`, `locking.py` | Generic SHA-256 inventory and writer coordination | No package acquisition dependencies; deployment-root locks with transitional target locks |
 | `install/uninstall.py` | Package removal from central deployment state | Per-target unlink, partial binary revision, dependency checks, retained history, and `--delete` |
-| `install/command.py` | Orchestrates acquisition and publication | Decomposes shared wheels into independent targets and keeps binary roots package-exclusive |
+| `install/command.py` | Orchestrates acquisition and publication | Decomposes wheel contents into independently versioned targets in configured containers |
 | Former `install/cli.py` | Separate installer parser and error reporting | Removed; options and error handling now live in `cli.py` |
 | `pipeline.py`, `transform.py` | Transform specification, callable imports, shell execution | Preserved callable paths and behavior |
 | `cache.py` | Cache CLI, mirroring, epoch/TTL checks, pruning | Preserved APIs and cache-specific filesystem operations |
@@ -122,12 +122,11 @@ composing it at runtime.
 
 ## Environment-scoped runtime policy
 
-The installer policy removes `DISTMAN_TARGET_PATH` from packaged defaults.
-When the variable is absent, runtime-specific wheels use
-`DISTMAN_RUNTIME_LIB_PATH` as their publication container and decompose into the
-same independent target model as shared pure-Python wheels. Scripts use the stable
-`DISTMAN_RUNTIME_BIN_PATH`. An explicit `DISTMAN_TARGET_PATH` preserves the current
-package/version-isolated boundary for custom policies.
+Runtime-specific wheels use `DISTMAN_RUNTIME_LIB_PATH` as their publication
+container and decompose into the same independent target model as shared pure-Python
+wheels. Scripts use `DISTMAN_RUNTIME_BIN_PATH`. Custom policies can include
+`{package}` and `{version}` directly in both runtime templates when side-by-side
+isolation is required.
 
 Distman consumes active envstack policy but does not activate shells or edit
 user-authored environment files. Separate environments are the normal compatibility

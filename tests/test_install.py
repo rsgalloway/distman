@@ -102,16 +102,14 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Tuple[Path,
             monkeypatch.delenv(key)
     monkeypatch.setenv("DEPLOY_ROOT", str(tmp_path / "dev"))
     monkeypatch.setenv("ENV", "dev")
-    # Most lifecycle tests retain coverage for the advanced isolated layout.
-    # Dedicated default-policy tests remove this explicit override.
-    monkeypatch.setenv("DISTMAN_TARGET_PATH", "{TOOLS_ROOT}/{package}/{version}")
+    # Most lifecycle tests use package/version-isolated runtime containers.
     monkeypatch.setenv(
         "DISTMAN_RUNTIME_LIB_PATH",
-        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python",
+        "{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python",
     )
     monkeypatch.setenv(
         "DISTMAN_RUNTIME_BIN_PATH",
-        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin",
+        "{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin",
     )
     monkeypatch.setenv("PIP_CONFIG_FILE", os.devnull)
     wheelhouse = tmp_path / "wheels"
@@ -255,8 +253,8 @@ def test_matrix_deduplicates_pure_wheels(installation: Tuple[Path, Path]) -> Non
     assert not (root / "tools/some-package").exists()
 
 
-def test_binary_monolithic_incremental_and_dryrun(installation: Tuple[Path, Path]) -> None:
-    """Preview without writes and preserve older binary variants in new revisions."""
+def test_binary_runtime_paths_incremental_and_dryrun(installation: Tuple[Path, Path]) -> None:
+    """Preview without writes and add runtimes without replacing existing targets."""
     root, wheels = installation
     wheel(wheels, "native", tag="cp311-cp311-manylinux_2_17_x86_64")
     wheel(wheels, "native", tag="cp312-cp312-manylinux_2_17_x86_64")
@@ -265,12 +263,12 @@ def test_binary_monolithic_incremental_and_dryrun(installation: Tuple[Path, Path
     assert not root.exists()
     assert invoke(wheels, *args, "--python", "3.11") == 0
     target = root / "tools/native/1.0"
-    first = target.resolve()
+    first = target / "linux/x86_64/python3.11/lib/python/native"
+    first_revision = os.readlink(first)
     assert invoke(wheels, *args, "--python", "3.12") == 0
-    assert target.resolve() != first
+    assert os.readlink(first) == first_revision
     assert (target / "linux/x86_64/python3.11/lib/python/native/__init__.py").exists()
     assert (target / "linux/x86_64/python3.12/lib/python/native/__init__.py").exists()
-    assert not (first / "linux/x86_64/python3.12").exists()
 
 
 def test_requirements_delegate_to_pip(installation: Tuple[Path, Path], tmp_path: Path) -> None:
@@ -316,7 +314,7 @@ def test_runtime_library_path_defaults_to_environment_container(
     target_platform: str,
     wheel_tag: str,
 ) -> None:
-    """Use a stable runtime container unless an isolated target is configured.
+    """Use a stable runtime container from the packaged default policy.
 
     :param installation: Isolated deployment root and offline wheel directory.
     :param monkeypatch: Fixture removing the advanced target override.
@@ -325,41 +323,36 @@ def test_runtime_library_path_defaults_to_environment_container(
     :return: None.
     """
     root, wheels = installation
-    monkeypatch.delenv("DISTMAN_TARGET_PATH")
     monkeypatch.delenv("DISTMAN_RUNTIME_LIB_PATH")
     monkeypatch.delenv("DISTMAN_RUNTIME_BIN_PATH")
     target = expand_targets(target_platform, "x86_64", "3.11")[0]
     artifact = inspect_wheel(wheel(wheels, tag=wheel_tag), target)
     policy = Policy()
-    assert policy.optional_path("DISTMAN_TARGET_PATH", artifact, target) is None
     assert policy.path("DISTMAN_RUNTIME_LIB_PATH", artifact, target) == (
         root / f"tools/{target_platform}/x86_64/python3.11/lib/python"
     )
 
 
-def test_runtime_library_path_inherits_explicit_target(
+def test_runtime_library_path_formats_package_and_version(
     installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Expand an explicit isolated target before formatting runtime tokens.
+    """Format package/version isolation directly in the runtime library path.
 
     :param installation: Isolated deployment root and offline wheel directory.
-    :param monkeypatch: Fixture overriding the target and runtime templates.
+    :param monkeypatch: Fixture overriding the runtime library template.
     :return: None.
     """
     root, wheels = installation
-    boundary = "{TOOLS_ROOT}/custom/{version}/{package}"
-    monkeypatch.setenv("DISTMAN_TARGET_PATH", boundary)
     monkeypatch.setenv(
         "DISTMAN_RUNTIME_LIB_PATH",
-        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python",
+        "{TOOLS_ROOT}/custom/{version}/{package}/{platform}/{arch}/"
+        "python{python_version}/lib/python",
     )
     target = expand_targets("windows", "x86_64", "3.11")[0]
     artifact = inspect_wheel(wheel(wheels, tag="cp311-cp311-win_amd64"), target)
     policy = Policy()
-    expected = root / "tools/custom/1.0/sample"
-    assert policy.optional_path("DISTMAN_TARGET_PATH", artifact, target) == expected
     assert policy.path("DISTMAN_RUNTIME_LIB_PATH", artifact, target) == (
-        expected / "windows/x86_64/python3.11/lib/python"
+        root / "tools/custom/1.0/sample/windows/x86_64/python3.11/lib/python"
     )
 
 
@@ -444,13 +437,13 @@ def test_unmanaged_shared_destination(
     assert (target / "sample").is_symlink()
 
 
-def test_rejects_target_beneath_existing_managed_boundary(
+def test_runtime_target_can_live_beneath_managed_container(
     installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
 ) -> None:
-    """Reject a new target nested beneath an unrelated managed symlink.
+    """Allow a runtime path beneath an ordinary managed container.
 
     :param installation: Isolated deployment root and offline wheelhouse.
-    :param monkeypatch: Fixture configuring the unsafe nested binary layout.
+    :param monkeypatch: Fixture configuring a nested runtime layout.
     :param capsys: Captured overlap diagnostic.
     :return: None.
     """
@@ -461,7 +454,6 @@ def test_rejects_target_beneath_existing_managed_boundary(
     revision = shared.resolve()
     nested = "{TOOLS_ROOT}/lib/python/native/{package}/{version}"
     runtime = nested + "/{platform}/{arch}/python{python_version}"
-    monkeypatch.setenv("DISTMAN_TARGET_PATH", nested)
     monkeypatch.setenv("DISTMAN_RUNTIME_LIB_PATH", runtime + "/lib/python")
     monkeypatch.setenv("DISTMAN_RUNTIME_BIN_PATH", runtime + "/bin")
     wheel(wheels, "native", tag="cp311-cp311-manylinux_2_17_x86_64")
@@ -470,7 +462,7 @@ def test_rejects_target_beneath_existing_managed_boundary(
     assert invoke(wheels, "native", *target) == 0
     assert "Install failed" not in capsys.readouterr().out
     assert shared.resolve() == revision
-    assert (shared / "native/native/1.0").is_symlink()
+    assert (shared / "native/native/1.0/linux/x86_64/python3.11/lib/python/native").is_symlink()
 
 
 def test_abi3_and_requires_python(tmp_path: Path) -> None:
@@ -563,22 +555,20 @@ def test_binary_flat_root_rejects_incompatible_runtime_replacement(
     :return: None.
     """
     root, wheels = installation
-    monkeypatch.setenv("DISTMAN_TARGET_PATH", "{TOOLS_ROOT}/flat")
     monkeypatch.setenv("DISTMAN_RUNTIME_LIB_PATH", "{TOOLS_ROOT}/flat/lib/python")
     monkeypatch.setenv("DISTMAN_RUNTIME_BIN_PATH", "{TOOLS_ROOT}/flat/bin")
     wheel(wheels, tag="cp311-cp311-manylinux_2_17_x86_64")
     wheel(wheels, tag="cp312-cp312-manylinux_2_17_x86_64")
     common = ("--platform", "linux", "--arch", "x86_64")
     assert invoke(wheels, "sample", *common, "--python", "3.11") == 0
-    boundary = root / "tools/flat"
-    before = boundary.resolve()
+    boundary = root / "tools/flat/lib/python"
+    active = boundary / "sample"
+    before = os.readlink(active)
     capsys.readouterr()
     assert invoke(wheels, "sample", *common, "--python", "3.12") == 1
     assert "sample is incompatible with linux-x86_64-cp311" in capsys.readouterr().out
-    assert boundary.resolve() == before
-    assert read_state(boundary)["artifacts"]["sample@lib/python"]["targets"] == [
-        "linux-x86_64-cp311"
-    ]
+    assert os.readlink(active) == before
+    assert read_state(boundary)["artifacts"]["sample"]["targets"] == ["linux-x86_64-cp311"]
 
 
 @pytest.mark.parametrize("order", [("shared", "native"), ("native", "shared")])
@@ -598,7 +588,6 @@ def test_flat_root_mixes_pure_and_binary_packages(
     flat = "{TOOLS_ROOT}/flat"
     monkeypatch.setenv("DISTMAN_SHARED_LIB_PATH", flat)
     monkeypatch.setenv("DISTMAN_RUNTIME_LIB_PATH", flat)
-    monkeypatch.setenv("DISTMAN_TARGET_PATH", flat)
     monkeypatch.setenv("DISTMAN_SHARED_BIN_PATH", "{TOOLS_ROOT}/bin")
     monkeypatch.setenv("DISTMAN_RUNTIME_BIN_PATH", "{TOOLS_ROOT}/bin")
     wheel(wheels, "shared")
@@ -769,10 +758,10 @@ def test_custom_shared_bin_record_paths(
 
 
 @pytest.mark.parametrize("host_architecture", ["x86_64", "arm64"])
-def test_runtime_commands_stay_with_binary_revisions(
+def test_runtime_commands_use_isolated_runtime_paths(
     installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, host_architecture: str
 ) -> None:
-    """Runtime bins and libraries share one package boundary and preserve other runtimes.
+    """Runtime bins and libraries use matching package/version-isolated paths.
 
     :param installation: Isolated deployment root and offline wheel directory.
     :param monkeypatch: Fixture overriding the runtime bin suffix.
@@ -783,7 +772,7 @@ def test_runtime_commands_stay_with_binary_revisions(
     monkeypatch.setattr("distman.install.targets.host_arch", lambda: host_architecture)
     monkeypatch.setenv(
         "DISTMAN_RUNTIME_BIN_PATH",
-        "${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/commands",
+        "{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/commands",
     )
     for version in ("3.11", "3.12"):
         tag = "cp" + version.replace(".", "")
@@ -827,10 +816,10 @@ def test_custom_runtime_bin_retains_other_package_libraries(
     command_wheel(wheels, name="other", command="other-cli", tag="cp311-cp311-win_amd64")
     options = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
     assert invoke(wheels, "sample", *options) == 0
-    sample_root = root / "tools/sample/1.0"
-    original = os.readlink(sample_root)
+    sample = root / "tools/sample/1.0/windows/x86_64/python3.11/lib/python/sample.py"
+    original = os.readlink(sample)
     assert invoke(wheels, "other", *options) == 0
-    assert os.readlink(sample_root) == original
+    assert os.readlink(sample) == original
     assert (root / "tools/commands/sample-cli.exe").exists()
     assert (root / "tools/commands/other-cli.exe").exists()
 
@@ -1371,7 +1360,14 @@ def test_unrelated_install_retains_runtime_dependencies(
     root, wheels = installation
     if custom:
         monkeypatch.setenv(
-            "DISTMAN_TARGET_PATH", "{TOOLS_ROOT}/packages[local]/{version}/{package}"
+            "DISTMAN_RUNTIME_LIB_PATH",
+            "{TOOLS_ROOT}/packages[local]/{version}/{package}/{platform}/{arch}/"
+            "python{python_version}/lib/python",
+        )
+        monkeypatch.setenv(
+            "DISTMAN_RUNTIME_BIN_PATH",
+            "{TOOLS_ROOT}/packages[local]/{version}/{package}/{platform}/{arch}/"
+            "python{python_version}/bin",
         )
     tag = "cp311-cp311-manylinux_2_17_x86_64"
     wheel(wheels, "native", tag=tag, requires=["support>=1"])
@@ -1444,7 +1440,7 @@ def test_retained_runtime_dependency_failures_do_not_publish(
     assert invoke(wheels, "app", *args) == 0
     requested = ["unrelated"]
     if failure == "missing":
-        (root / "tools/native/1.0").unlink()
+        (root / "tools/native/1.0/linux/x86_64/python3.11/lib/python/native").unlink()
     elif failure == "incompatible":
         wheel(wheels, "native", version="2.0", tag=tag)
         requested.append("native==2.0")
@@ -1586,7 +1582,6 @@ def test_environment_scoped_runtime_install_upgrade_and_uninstall(
     """
     root, wheels = installation
     for key in (
-        "DISTMAN_TARGET_PATH",
         "DISTMAN_RUNTIME_LIB_PATH",
         "DISTMAN_RUNTIME_BIN_PATH",
     ):
@@ -1641,7 +1636,6 @@ def test_environment_scoped_native_library_relative_paths(
     """
     root, wheels = installation
     for key in (
-        "DISTMAN_TARGET_PATH",
         "DISTMAN_RUNTIME_LIB_PATH",
         "DISTMAN_RUNTIME_BIN_PATH",
     ):
@@ -2055,9 +2049,13 @@ def test_uninstall_binary_runtime_preserves_other_variants(
     )
     boundary = root / "tools/sample/1.0"
     assert remove("sample", "--platform", "windows", "--python", "3.11") == 0
-    assert not (boundary / "windows/x86_64/python3.11").exists()
+    removed = boundary / "windows/x86_64/python3.11"
+    assert not (removed / "lib/python/sample.py").exists()
+    assert not (removed / "bin/sample-cli.exe").exists()
+    assert not read_state(removed / "lib/python")["artifacts"]
+    assert not read_state(removed / "bin")["artifacts"]
     assert (boundary / "windows/x86_64/python3.12/bin/sample-cli.exe").exists()
-    assert len(read_state(boundary)["artifacts"]) == 1
+    assert read_state(boundary / "windows/x86_64/python3.12/lib/python")["artifacts"]
 
 
 def test_uninstall_custom_roots_and_unmanaged_destination(

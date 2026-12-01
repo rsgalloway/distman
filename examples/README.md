@@ -121,8 +121,9 @@ ${TOOLS_ROOT}/numpy/2.2.6/linux/x86_64/python3.11/bin
 
 The same NUMPY_VERSION selects acquisition and activation. Changing TOOLS_ROOT
 once relocates all paths. Changing the binary layout template itself requires
-updating numpy.env to match; generating this integration is future recipe work.
-An application can include numpy when it needs it, or launch through the explicit
+updating numpy.env to match. This is an advanced manual policy, not a requirement
+for ordinary NumPy installation. An application can include numpy when it needs it,
+or launch through the explicit
 numpy stack as shown. Activation does not install missing builds.
 
 Generated POSIX commands select `python3` from PATH; put the application's matching
@@ -132,6 +133,7 @@ activation, `envstack numpy -- f2py -v` runs its installed entrypoint directly.
 ## Adopt a layout
 
 Copy the flat or default directory into your configuration repository and select
-it through ENVPATH. Add package environments separately as needed. Review includes
+it through ENVPATH. Add package environments only for deliberate isolated layouts
+or genuine package-specific settings. Review includes
 before merging with an existing studio default.env. Activate through envstack before
 installation and launch so Distman and the application consume the same environment.

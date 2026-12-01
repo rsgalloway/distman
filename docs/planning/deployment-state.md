@@ -74,10 +74,9 @@ selection. Revision records reference payloads in the existing sibling `versions
 layout and contain the target inventory plus package ownership/provenance state. New
 package publications write no embedded `.distman-install.json` receipt. Shared
 library and bin paths are ordinary containers; package/module, metadata,
-data, and command children are independent targets. The current default keeps binary
-wheels in package-exclusive roots. The next policy slice makes stable environment
-runtime library/bin paths the default and keeps package-exclusive roots as an explicit
-custom policy.
+data, and command children are independent targets. Stable environment runtime
+library/bin paths are the default. Custom templates may include package/version
+tokens for side-by-side isolation while retaining the same independent-target model.
 
 A snapshot contains schema version, ID, UTC creation time, parent ID, coverage, and
 changed destination-to-revision-record selections. Newer changes override parent

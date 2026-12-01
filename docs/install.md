@@ -133,7 +133,6 @@ variable expansion without assigning them package or deployment semantics.
 | `DISTMAN_RUNTIME_LIB_PATH` | Shared import container for one platform/architecture/Python runtime | See templates below |
 | `DISTMAN_SHARED_BIN_PATH` | Executables from platform-independent wheels | `${TOOLS_ROOT}/bin` |
 | `DISTMAN_RUNTIME_BIN_PATH` | Shared executable container for one runtime | See templates below |
-| `DISTMAN_TARGET_PATH` | Optional isolated binary package boundary | Unset |
 
 Policy is resolved in this order, with later values taking precedence:
 
@@ -147,7 +146,7 @@ Policy is resolved in this order, with later values taking precedence:
 4. Envstack expands the combined values; [pathbase](https://rsgalloway.github.io/pathbase/) formats the package templates.
 
 `DISTMAN_*` is the policy override namespace; arbitrary names in that namespace
-do not automatically gain behavior. The five path variables above are the
+do not automatically gain behavior. The four path variables above are the
 package installer's recognized layout controls. Other variables can be referenced by
 custom templates without becoming built-in settings.
 
@@ -209,17 +208,16 @@ all:
 ```
 
 These stable containers let an activated environment expose new packages without
-changing its search paths. `DISTMAN_TARGET_PATH` is absent by default. Configure it
-only for an advanced package/version-isolated layout; that layout also needs matching
-runtime library and bin templates and explicit envstack composition.
+changing its search paths. Standard wheel installs therefore need no package-specific
+envstack file merely to update `PYTHONPATH` or `PATH`.
 
-An advanced isolated policy can use:
+An advanced package/version-isolated policy can encode isolation directly in the
+runtime templates:
 
 ```yaml
 all:
-  DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
-  DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
-  DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
+  DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+  DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 
 The environment must then add each selected package/version library and bin path
@@ -288,8 +286,9 @@ distributions can share a namespace. Runtime-specific wheels use the same indepe
 target model. Bundled native-library directories such as `.libs` or `.dylibs`
 are package-owned directory targets rather than namespace containers. Distman also
 maintains a structural link in the revision namespace so loader paths relative to a
-versioned extension module continue to resolve. An explicit isolated target instead
-keeps its runtime layouts together.
+versioned extension module continue to resolve. Package/version tokens in a custom
+runtime template provide an advanced isolated layout without changing the publication
+model.
 
 Generated entrypoints can coexist in a shared bin: Linux/macOS use `tool`, Windows
 uses `tool.exe`. `--platform all` generates both forms, including when run on Linux.
@@ -299,8 +298,9 @@ package target already owned by another distribution is a collision. Unmanaged f
 with other names in a shared container are preserved.
 
 Dependency validation follows each package's recorded runtimes and considers all
-versions retained by explicit package-exclusive binary roots. Adding Windows support for one package
-does not assign Windows dependencies to an unrelated Linux-only application. A
+versions retained by custom package/version runtime paths. Adding Windows support for
+one package does not assign Windows dependencies to an unrelated Linux-only
+application. A
 shared upgrade must still satisfy retained consumers on their recorded runtimes.
 Metadata checks do not guarantee application compatibility. Changing a recorded
 package's library/bin mapping requires reinstalling it into the intended deployment;
@@ -435,12 +435,10 @@ Upgrades replace only the selected distribution's targets and reject ownership
 collisions, modified payloads, missing targets, and active links that differ from the
 central snapshot.
 
-The default runtime containers use one link per package/module, metadata directory,
-data target, or command, just like the shared pure-Python container. An explicitly
-configured package-exclusive `DISTMAN_TARGET_PATH` remains a single versioned
-target containing that package's runtime layouts. Restoring one payload link manually
-is detected
-as a state conflict even when its bytes happen to match another revision. A future
+Runtime containers use one link per package/module, metadata directory, data target,
+or command, just like the shared pure-Python container. This is also true when custom
+runtime templates contain package/version tokens. Restoring one payload link manually
+is detected as a state conflict even when its bytes happen to match another revision. A future
 snapshot rollback command can select a recorded set of target revisions; it is not
 implemented by `install` or `uninstall`.
 

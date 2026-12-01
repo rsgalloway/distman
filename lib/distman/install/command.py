@@ -33,7 +33,6 @@
 
 import argparse
 import os
-import shutil
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -129,19 +128,8 @@ def collect(
                 artifact,
                 target,
             )
-            isolated_target = (
-                None
-                if artifact.pure
-                else policy.optional_path("DISTMAN_TARGET_PATH", artifact, target)
-            )
-            destination = import_root if isolated_target is None else isolated_target
-            try:
-                prefix = import_root.relative_to(destination)
-            except ValueError as exc:
-                raise InstallError(
-                    f"Import path {import_root} must be within target {destination}"
-                ) from exc
-            if ".." in prefix.parts or ".." in destination.parts:
+            destination = import_root
+            if ".." in destination.parts:
                 raise InstallError("Installation paths must not contain '..'")
             scripts_root = policy.path(
                 "DISTMAN_SHARED_BIN_PATH" if artifact.pure else "DISTMAN_RUNTIME_BIN_PATH",
@@ -159,29 +147,21 @@ def collect(
                 scripts_path=str(scripts_root),
                 separate_scripts=external_scripts,
             )
-            shared_container = destination == import_root
-            key = (
-                artifact.name
-                if artifact.pure or shared_container
-                else f"{artifact.name}@{prefix.as_posix()}"
-            )
+            key = artifact.name
             launcher_platforms = {target.platform}
-            if shared_container:
-                previous = installed_artifacts.get(_owner(key, "library", destination))
-                if previous:
-                    provenance["targets"] = sorted(set(provenance["targets"] + previous["targets"]))
-                    provenance["compatibility"] = {
-                        **previous["compatibility"],
-                        **provenance["compatibility"],
-                    }
-                    launcher_platforms.update(label.split("-")[0] for label in previous["targets"])
-                for requested in targets:
-                    if (
-                        policy.path("DISTMAN_SHARED_LIB_PATH", artifact, requested) == import_root
-                        and policy.path("DISTMAN_SHARED_BIN_PATH", artifact, requested)
-                        == scripts_root
-                    ):
-                        launcher_platforms.add(requested.platform)
+            previous = installed_artifacts.get(_owner(key, "library", destination))
+            if previous:
+                provenance["targets"] = sorted(set(provenance["targets"] + previous["targets"]))
+                provenance["compatibility"] = {
+                    **previous["compatibility"],
+                    **provenance["compatibility"],
+                }
+                launcher_platforms.update(label.split("-")[0] for label in previous["targets"])
+            for requested in targets:
+                shared_library = policy.path("DISTMAN_SHARED_LIB_PATH", artifact, requested)
+                shared_scripts = policy.path("DISTMAN_SHARED_BIN_PATH", artifact, requested)
+                if shared_library == import_root and shared_scripts == scripts_root:
+                    launcher_platforms.add(requested.platform)
             identity = (
                 provenance["sha256"],
                 target.platform,
@@ -210,7 +190,7 @@ def collect(
                 selection["component"] = component
                 selection["support_links"] = (
                     _native_support_links(contents, boundary)
-                    if component == "library" and shared_container and not artifact.pure
+                    if component == "library" and not artifact.pure
                     else {}
                 )
                 previous = groups[boundary].get(owner)
@@ -359,39 +339,16 @@ def _target_sources(source: Path, destination: Path):
         yield child, target
 
 
-def _copy_component(source: Path, destination: Path) -> None:
-    """Merge one staged component into a private package boundary.
-
-    :param source: Staged component tree.
-    :param destination: Temporary complete package boundary.
-    :return: None.
-    :raises InstallError: If a file or directory collision is found.
-    """
-    for path in sorted(source.rglob("*")):
-        relative = path.relative_to(source)
-        target = destination / relative
-        if path.is_dir():
-            if target.exists() and not target.is_dir():
-                raise InstallError(f"File/directory ownership conflict: {target}")
-            target.mkdir(parents=True, exist_ok=True)
-        elif target.exists():
-            raise InstallError(f"File ownership conflict: {target}")
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
-
-
 def plan(
-    groups: Groups, temporary: Path, force: bool, deploy_root: Path
+    groups: Groups, force: bool, deploy_root: Path
 ) -> Tuple[List[TargetPublication], List[InstalledArtifact]]:
     """Convert staged wheels into package-level target publications.
 
-    Shared roots remain ordinary directories. Packages, metadata directories, and
-    commands become independent targets. An explicitly configured package boundary
-    remains one private target containing its selected runtime layouts.
+    Configured library and bin roots remain ordinary containers. Packages, metadata
+    directories, bundled libraries, and commands become independent targets within
+    the formatted shared or runtime-specific path.
 
     :param groups: Staged wheel components grouped by configured logical root.
-    :param temporary: Workspace for private binary package revisions.
     :param force: Publish new payload revisions even when content is unchanged.
     :param deploy_root: Deployment root owning centralized target records.
     :return: Target publications and complete proposed artifact records.
@@ -402,7 +359,6 @@ def plan(
     proposed_artifacts = dict(current_artifacts)
     publications: Dict[Path, TargetPublication] = {}
     planned_owners: Dict[Path, str] = {}
-    binary_groups = []
     script_pairs = {
         (
             addition[2]["name"],
@@ -440,13 +396,6 @@ def plan(
             if old:
                 record["targets"] = sorted(set(old["targets"] + record["targets"]))
                 record["compatibility"] = {**old["compatibility"], **record["compatibility"]}
-            if (
-                not selection["pure"]
-                and component == "library"
-                and Path(selection["library_path"]) != boundary
-            ):
-                binary_groups.append((boundary, owner, contents, record))
-                continue
             targets = list(_target_sources(contents, boundary))
             managed = [str(destination) for _, destination in targets]
             record["managed_targets"] = managed
@@ -503,54 +452,6 @@ def plan(
                 extra={"status": "addition" if old is None else "success"},
             )
 
-    by_boundary = defaultdict(list)
-    for item in binary_groups:
-        by_boundary[item[0]].append(item)
-    for number, (boundary, additions) in enumerate(by_boundary.items()):
-        existing = current_targets.get(boundary)
-        if os.path.lexists(boundary) and not boundary.is_symlink():
-            raise InstallError(f"Refusing unmanaged destination: {boundary}")
-        staged = temporary / f"binary-revision-{number}"
-        if existing:
-            shutil.copytree(boundary, staged, ignore=shutil.ignore_patterns("__pycache__"))
-            state = dict(existing.get("state", {}).get("artifacts", {}))
-        else:
-            staged.mkdir(parents=True)
-            state = {}
-        for _, owner, contents, record in additions:
-            previous = state.pop(owner, None)
-            if previous:
-                for name in previous["files"]:
-                    path = staged / name
-                    if path.is_file():
-                        path.unlink()
-            for path in sorted(staged.rglob("*"), key=lambda value: len(value.parts), reverse=True):
-                if path.is_dir() and not any(path.iterdir()):
-                    path.rmdir()
-            _copy_component(contents, staged)
-            record["managed_targets"] = [str(boundary)]
-            record["files"] = inventory(contents)
-            state[owner] = record
-            proposed_artifacts[owner] = record
-            before = previous["version"] if previous else "absent"
-            log.info(
-                "%s: %s -> %s at %s",
-                owner.split(":", 2)[1],
-                before,
-                record["version"],
-                boundary,
-                extra={"status": "addition" if previous is None else "success"},
-            )
-        target_state = {"artifacts": state}
-        if (
-            not force
-            and existing
-            and existing.get("inventory") == inventory(staged)
-            and existing.get("state") == target_state
-        ):
-            continue
-        publications[boundary] = TargetPublication(boundary, staged, target_state, reuse=not force)
-
     return list(publications.values()), list(proposed_artifacts.values())
 
 
@@ -602,7 +503,7 @@ def install(args: argparse.Namespace) -> int:
                     raise InstallError(
                         "Local dist.json preflight failed; no packages were published"
                     )
-            changes, records = plan(groups, temporary, args.force, policy.deploy_root)
+            changes, records = plan(groups, args.force, policy.deploy_root)
             records.extend(project_records)
             check_script_pairs(records)
             check_targets = {target.label: target for target in targets}

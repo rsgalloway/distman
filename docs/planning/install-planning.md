@@ -14,13 +14,13 @@ and custom package integrations remain separate future work.
 | Package removal | Implemented | Per-target unlink, version/runtime selection, dependency checks, retained history, and optional `--delete` |
 | Local packaging, requirements-only, dist-only, and combined projects | Implemented | Exact-directory discovery; dist.json owns custom publication; project tests |
 | Bounded architecture refactor | Implemented | Central CLI, shared policy, separate dist command/domain modules, journaled package publication; [architecture audit](architecture.md) |
-| Configurable shared/runtime libraries and bins | Implemented | Five DISTMAN path templates, packaged fallback, active overrides, custom-layout tests |
+| Configurable shared/runtime libraries and bins | Implemented | Four DISTMAN path templates, packaged fallback, active overrides, custom-layout tests |
 | Complete wheel contents and ownership | Implemented | Per-package targets, central ownership/inventory, metadata, resources, scripts, RECORD, namespaces, collisions, and integrity checks |
 | Shared cross-platform generated entrypoints | Implemented | POSIX `tool` plus Windows `tool.exe`; combined/sequential installs, upgrades, removal, and idempotency tests |
 | Retained dependency validation | Implemented | Configured runtime-root discovery, recorded target scopes, transitive shared dependencies, conflict rejection |
 | Dry run and revision publication | Implemented with limits | No deployment writes on preview; exception rollback and persisted recovery for package publication; no global cross-root transaction |
 | Deployment list/status and metadata consolidation | In progress | New package metadata is centralized; list/status and migration of legacy dist/embedded records remain |
-| Environment-first installation | Implemented | Envstack owns activation; stable runtime library/bin paths are the packaged default; isolated targets remain opt-in |
+| Environment-first installation | Implemented | Envstack owns activation; stable runtime library/bin paths are the packaged default; custom package/version templates remain opt-in |
 | `--env` environment installation / creation | Not planned in this slice | Active envstack policy selects the deployment; the reserved flag should be removed or reconsidered separately |
 | Recipe selection, versioned environment files, catalog fetching | Proposed | No `--recipe` implementation or validated catalog releases |
 | Archive/vendor acquisition | Proposed | Archive and vendor-specific acquisition need separate implementations |
@@ -100,9 +100,9 @@ entrypoints in DISTMAN_SHARED_BIN_PATH together, preserving supported launcher
 variants and removing obsolete commands. Under the default policy, runtime
 upgrades switch independently managed targets inside the active environment's stable
 runtime library and bin containers. Distman does not change PYTHONPATH, PATH, or
-envstack files; the environment defines those stable paths before installation. An
-explicit DISTMAN_TARGET_PATH retains package/version-isolated behavior and requires
-separate version selection by the environment.
+envstack files; the environment defines those stable paths before installation.
+Package/version tokens in custom runtime templates retain isolated behavior and
+require separate version selection by the environment.
 
 Implementation and acceptance work:
 
@@ -112,7 +112,7 @@ Implementation and acceptance work:
 - Preserve compatible deployed versions during pip resolution, including transitive
   dependencies. Document how version preferences are represented and how resolution
   changes them when a request requires it.
-- Under an explicit package/version-isolated policy, define deterministic reuse or
+- Under a package/version-isolated runtime policy, define deterministic reuse or
   an ambiguity diagnostic for multiple installed binary versions; do not infer the
   active application version from installation.
 - Preserve explicit requirements, constraints, target compatibility, and local-project
@@ -521,18 +521,16 @@ interpreter. Distman formats runtime tokens during installation and publishes ev
 wheel-owned package, module, metadata directory, data target, and command as an
 independently versioned target in the corresponding stable container.
 
-`DISTMAN_TARGET_PATH` is optional and absent from packaged defaults. When
-absent, runtime library publication uses `DISTMAN_RUNTIME_LIB_PATH` as its boundary.
+Runtime library publication uses `DISTMAN_RUNTIME_LIB_PATH` as its boundary.
 Generated and wheel-provided scripts use `DISTMAN_RUNTIME_BIN_PATH`. Existing
 ownership, collision, dependency, journaling, and rollback checks apply to each
 independent target.
 
-An explicit target path preserves the current side-by-side package/version model:
+Custom runtime templates preserve the side-by-side package/version model:
 
 ```yaml
-DISTMAN_TARGET_PATH: '{TOOLS_ROOT}/{package}/{version}'
-DISTMAN_RUNTIME_LIB_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/lib/python'
-DISTMAN_RUNTIME_BIN_PATH: '${DISTMAN_TARGET_PATH}/{platform}/{arch}/python{python_version}/bin'
+DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 
 This advanced policy intentionally requires user-authored envstack composition to
@@ -552,9 +550,9 @@ examples; Distman documents the policy variables it consumes.
 
 Implemented and validated in this slice:
 
-- Optional `DISTMAN_TARGET_PATH` with stable per-runtime packaged defaults.
-- Independent runtime-wheel targets when no isolated boundary is configured.
-- Explicit package/version boundaries with retained lifecycle coverage.
+- Stable per-runtime packaged defaults requiring no package-specific env files.
+- Independent runtime-wheel targets in default and custom layouts.
+- Package/version path templates with retained lifecycle coverage.
 - Default-layout install, import, entrypoint, upgrade, and uninstall coverage.
 - Existing advanced-layout dependency, recovery, collision, and deletion coverage.
 
@@ -574,31 +572,35 @@ acceptance criteria.
 | Repeated wheel fetch scripts | Current pip-backed wheel acquisition and complete wheel installation |
 | Repeated platform/Python selection | Shared runtime selection |
 | Downloaded staging trees | Temporary acquisition and staging |
-| Central tool distribution mappings | Recipe-local dist.json targets |
-| Package environment files | Versioned recipe content, generated where routine |
+| Central tool distribution mappings | Direct wheel publication and centralized ownership; recipe-local dist.json only for custom assets |
+| Package environment files | Eliminated for ordinary wheel imports and entrypoints; retained only for real package settings |
 | Platform-specific binary downloads | Shared archive acquisition configured by recipes |
 | Exceptional vendor APIs/builds | Explicit adapter or recipe script interface, only when needed |
 
-Aim to replace all routine fetch/deploy scaffolding, preserving the package-specific
-knowledge in recipes. Do not preserve partial wheel extraction as the default:
-wheel metadata and dependencies must remain intact. Source builds, custom APIs,
-and special transformations require separate design rather than arbitrary new
-install flags.
+Aim to replace all routine wheel fetch/deploy scaffolding directly. Preserve
+package-specific knowledge in recipes only when acquisition or runtime integration
+actually differs from standard wheel behavior. Do not preserve partial wheel
+extraction as the default: wheel metadata and dependencies must remain intact.
+Source builds, custom APIs, and special transformations require separate design
+rather than arbitrary new install flags.
 
 ## Recipe and catalog delivery (proposed)
 
-1. Prove the local wheel-recipe contract with NumPy 2.2.6 and a second wheel package.
-   Test import through the deployed environment, runtime overrides, dependencies,
-   custom path policy, and unchanged direct PyPI behavior.
-2. Define versioned environment deployment and default selection. Test coexisting
-   versions, recipe corrections, rollback, and user-owned configuration.
-3. Add Git catalog acquisition with revision provenance and public/private sources.
+1. Keep NumPy and a second binary wheel as direct-install baselines. Test import,
+   entrypoints, dependencies, runtime overrides, and custom path policy without
+   recipes or package environment files.
+2. Use FFmpeg to establish the first recipe contract for non-wheel acquisition:
+   different platform providers, exact artifact identity, hashes, extraction, and
+   publication. Download providers may offer builds that differ from a requested
+   patch version; preserve actual artifact identity rather than claiming an exact
+   match.
+3. Define versioned custom environment deployment for integrations that have real
+   runtime variables. Test coexisting versions, recipe corrections, rollback, and
+   user-owned configuration.
+4. Add Git catalog acquisition with revision provenance and public/private sources.
    Test missing entries, invalid recipes, and explicit source selection.
-4. Use FFmpeg to establish archive requirements: different platform providers,
-   exact artifact identity, hashes, extraction, and publication. Download providers
-   may offer builds that differ from a requested patch version; preserve actual
-   artifact identity rather than claiming an exact match.
-5. Migrate additional package integrations as their acquisition needs are covered.
+5. Migrate additional package integrations only as their nonstandard acquisition or
+   runtime needs are covered.
 
 Keep existing transaction limits visible: package publication and legacy dist
 publication are separate operations today. Recipe support must not claim atomic
