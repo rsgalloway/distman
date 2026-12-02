@@ -288,9 +288,11 @@ the other distributions. Namespace package directories use the same composed-tar
 model, so several distributions can share a namespace without creating managed child
 links beneath it. Runtime-specific wheels use the same independent target model. Bundled
 native-library directories such as `.libs` or `.dylibs`
-are package-owned directory targets rather than namespace containers. Distman also
-maintains a structural link in the revision namespace so loader paths relative to a
-versioned extension module continue to resolve. Package/version tokens in a custom
+are package-owned directory targets rather than namespace containers. For native
+wheels, Distman preserves bundled-library paths with revision-namespace links. On
+Windows it also mirrors package directories there so sibling-package DLL discovery
+continues to work after a package link is resolved. Package/version
+tokens in a custom
 runtime template provide an advanced isolated layout without changing the publication
 model.
 

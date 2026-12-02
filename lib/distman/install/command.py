@@ -190,7 +190,7 @@ def collect(
                 selection = provenance.copy()
                 selection["component"] = component
                 selection["support_links"] = (
-                    _native_support_links(contents, boundary)
+                    _native_support_links(contents, boundary, target.platform)
                     if component == "library" and not artifact.pure
                     else {}
                 )
@@ -224,20 +224,24 @@ def _target_inventory(path: Path) -> dict:
     return {".": {"sha256": sha256(path), "mode": file_mode(path)}}
 
 
-def _native_support_links(source: Path, destination: Path) -> Dict[str, str]:
-    """Describe stable links required by wheel-bundled native libraries.
+def _native_support_links(source: Path, destination: Path, platform: str) -> Dict[str, str]:
+    """Describe stable revision-namespace links required by native wheels.
 
-    Native wheels commonly encode loader paths relative to an extension module.
-    Independent target revisions place the extension below the versions directory,
-    so a stable bridge in that namespace preserves the wheel's expected layout.
+    Native wheels commonly encode loader paths relative to an extension module or
+    resolve a package link before locating a sibling package. Independent target
+    revisions place those payloads below the versions directory, so stable bridges
+    in that namespace preserve the wheel's expected layout.
 
     :param source: Staged wheel library root.
     :param destination: Configured shared runtime library directory.
+    :param platform: Selected wheel target platform.
     :return: Absolute support-link paths mapped to relative link targets.
     """
     links = {}
     for child in source.iterdir():
-        if child.is_dir() and child.name.endswith((".libs", ".dylibs")):
+        bundled = child.name.endswith((".libs", ".dylibs"))
+        windows_package = platform == "windows" and not child.name.endswith((".dist-info", ".data"))
+        if child.is_dir() and (bundled or windows_package):
             path = destination / config.DIR_VERSIONS / child.name
             links[str(path)] = f"../{child.name}"
     return links

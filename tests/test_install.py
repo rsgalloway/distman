@@ -1734,6 +1734,8 @@ def test_environment_scoped_native_library_relative_paths(
         files={
             "native/__init__.py": b"",
             "native/core/extension.so": b"extension",
+            "support/__init__.py": b"",
+            "support/helper.dll": b"windows dependency",
             "native.libs/libdependency.so": b"linux dependency",
             "native.dylibs/libdependency.dylib": b"darwin dependency",
         },
@@ -1764,6 +1766,42 @@ def test_environment_scoped_native_library_relative_paths(
     assert invoke(wheels, "native", *target) == 0
     (library / "versions/native.libs").unlink()
     assert invoke(wheels, "native", *target) == 1
+
+
+def test_windows_native_package_sibling_bridges(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expose active native package siblings beside resolved Windows revisions."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    tag = "cp311-cp311-win_amd64"
+    wheel(
+        wheels,
+        "shiboken6",
+        tag=tag,
+        files={"shiboken6/__init__.py": b"", "shiboken6/shiboken6.dll": b"binding"},
+    )
+    wheel(
+        wheels,
+        "pyside6",
+        tag=tag,
+        files={"PySide6/__init__.py": b"", "PySide6/QtCore.pyd": b"extension"},
+        requires=["shiboken6"],
+    )
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "pyside6", *target) == 0
+    library = root / "tools/windows/x86_64/python3.11/lib/python"
+    pyside_revision = (library / "PySide6").resolve()
+    sibling = pyside_revision.parent / "shiboken6"
+    assert sibling.is_symlink()
+    assert sibling.resolve() == (library / "shiboken6").resolve()
+
+    assert remove("pyside6", *target) == 0
+    assert sibling.is_symlink()
+    assert remove("shiboken6", "--delete", *target) == 0
+    assert not os.path.lexists(sibling)
 
 
 @pytest.mark.parametrize("host_architecture", ["x86_64", "arm64"])
