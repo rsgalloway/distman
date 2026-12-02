@@ -52,6 +52,7 @@ if importlib.util.find_spec("pathbase") is None:
 
 from distman import cli, deployment, util  # noqa: E402
 from distman.install import InstallError  # noqa: E402
+from distman.install import command as install_command  # noqa: E402
 from distman.install.ownership import read_state  # noqa: E402
 from distman.install.policy import Policy  # noqa: E402
 from distman.install.targets import expand_targets  # noqa: E402
@@ -1802,6 +1803,42 @@ def test_windows_native_package_sibling_bridges(
     assert sibling.is_symlink()
     assert remove("shiboken6", "--delete", *target) == 0
     assert not os.path.lexists(sibling)
+
+
+def test_windows_native_package_sibling_bridges_are_backfilled(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Add newly required structural links when existing payloads are reused."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    tag = "cp311-cp311-win_amd64"
+    wheel(
+        wheels,
+        "shiboken6",
+        tag=tag,
+        files={"shiboken6/__init__.py": b"", "shiboken6/shiboken6.dll": b"binding"},
+    )
+    wheel(
+        wheels,
+        "pyside6",
+        tag=tag,
+        files={"PySide6/__init__.py": b"", "PySide6/QtCore.pyd": b"extension"},
+        requires=["shiboken6"],
+    )
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+    support_links = install_command._native_support_links
+    monkeypatch.setattr(install_command, "_native_support_links", lambda *args: {})
+
+    assert invoke(wheels, "pyside6", *target) == 0
+    library = root / "tools/windows/x86_64/python3.11/lib/python"
+    sibling = (library / "PySide6").resolve().parent / "shiboken6"
+    assert not os.path.lexists(sibling)
+
+    monkeypatch.setattr(install_command, "_native_support_links", support_links)
+    assert invoke(wheels, "pyside6", *target) == 0
+    assert sibling.is_symlink()
+    assert sibling.resolve() == (library / "shiboken6").resolve()
 
 
 @pytest.mark.parametrize("host_architecture", ["x86_64", "arm64"])

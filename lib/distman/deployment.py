@@ -420,7 +420,7 @@ def _validate_publications(
                 for destination in destinations
             )
             or path.parent.name != config.DIR_VERSIONS
-            or Path(target) != Path("..") / path.name
+            or os.path.normpath(target) != os.path.join("..", path.name)
         ):
             raise ValueError(f"Reserved or invalid support link: {path}")
     for i, value in enumerate(values):
@@ -457,8 +457,18 @@ def _ensure_support_links(publications: Iterable[TargetPublication]) -> None:
         links.update(publication.support_links)
     for path, target in sorted(links.items()):
         if path.is_symlink():
-            if Path(os.readlink(path)) != Path(target):
+            actual = os.readlink(path)
+            if actual == target:
+                continue
+            if os.path.normpath(actual) != os.path.normpath(target):
                 raise RecoveryRequired(f"Support link changed outside distman: {path}")
+            try:
+                replace_link(path, target)
+            except BaseException:
+                if not os.path.lexists(path):
+                    os.symlink(actual, path, target_is_directory=True)
+                    sync_directory(path.parent)
+                raise
             continue
         if os.path.lexists(path):
             raise RecoveryRequired(f"Unexpected non-link support path: {path}")

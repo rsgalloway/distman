@@ -243,7 +243,7 @@ def _native_support_links(source: Path, destination: Path, platform: str) -> Dic
         windows_package = platform == "windows" and not child.name.endswith((".dist-info", ".data"))
         if child.is_dir() and (bundled or windows_package):
             path = destination / config.DIR_VERSIONS / child.name
-            links[str(path)] = f"../{child.name}"
+            links[str(path)] = os.path.join("..", child.name)
     return links
 
 
@@ -266,12 +266,12 @@ def _validate_support_links(record: dict) -> None:
         if (
             not path.is_absolute()
             or path.parent != boundary / config.DIR_VERSIONS
-            or Path(target) != expected_target
+            or os.path.normpath(target) != os.path.normpath(str(expected_target))
         ):
             raise InstallError(f"Invalid native-library support link: {path}")
-        if not path.is_symlink() or Path(os.readlink(path)) != expected_target:
+        if not path.is_symlink() or os.path.normpath(os.readlink(path)) != os.path.normpath(target):
             raise InstallError(f"Native-library support link is missing or changed: {path}")
-        if not (path.parent / target).is_dir():
+        if not (path.parent / os.path.normpath(target)).is_dir():
             raise InstallError(f"Native-library support target is missing: {path}")
 
 
