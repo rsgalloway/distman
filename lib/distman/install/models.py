@@ -91,9 +91,11 @@ class InstalledArtifact(Selection):
     """A selected artifact and its complete inventory within a target boundary.
 
     :ivar files: Owned relative paths mapped to installed checksums and permission modes.
+    :ivar target_files: Per-target relative paths owned within composed publications.
     """
 
     files: Dict[str, FileDigest]
+    target_files: Dict[str, Dict[str, FileDigest]]
 
 
 class InstallState(TypedDict):

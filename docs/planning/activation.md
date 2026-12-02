@@ -50,7 +50,9 @@ The corresponding envstack environment adds its resolved shared and active-runti
 paths to `PYTHONPATH` and `PATH`. Because those container paths remain stable,
 installing another wheel does not require editing or reloading the environment.
 Distman publishes each wheel-owned package, module, metadata directory, data target,
-and command independently inside those containers.
+and command independently inside those containers. When split distributions contribute
+to one regular package tree, Distman composes that package target while retaining
+per-distribution file ownership.
 
 The environment must select a Python interpreter compatible with its runtime path.
 Distman validates wheel tags, `Requires-Python`, recorded dependencies, and retained

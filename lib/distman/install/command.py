@@ -33,6 +33,7 @@
 
 import argparse
 import os
+import shutil
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -119,7 +120,7 @@ def collect(
                 support_links={},
             )
             if artifact.name == excluded_name:
-                project_records.append(InstalledArtifact(**provenance, files={}))
+                project_records.append(InstalledArtifact(**provenance, files={}, target_files={}))
                 continue
             # pip may combine config files, environment and requirement-file indexes.
             # Do not invent an index of origin or persist credentials from these.
@@ -297,6 +298,17 @@ def _active_targets(store: Store) -> Tuple[dict, dict]:
         for owner, record in owned.items():
             try:
                 validate_files(record.get("files"))
+                target_files = record.get("target_files")
+                if target_files is not None:
+                    if not isinstance(target_files, dict):
+                        raise ValueError("target files inventory is not a mapping")
+                    managed = set(record.get("managed_targets", []))
+                    if set(target_files) != managed or str(destination) not in target_files:
+                        raise ValueError("target files do not match managed targets")
+                    for target_path, files in target_files.items():
+                        if not Path(target_path).is_absolute():
+                            raise ValueError("target ownership path is not absolute")
+                        validate_files(files)
             except (AttributeError, ValueError) as exc:
                 raise InstallError(
                     f"Invalid centralized ownership for {destination}: {exc}"
@@ -323,34 +335,112 @@ def _owner(key: str, component: str, boundary: Path) -> str:
 def _target_sources(source: Path, destination: Path):
     """Yield independently versioned targets from a staged shared component.
 
-    Namespace-package directories remain ordinary containers. Their children are
-    versioned independently so unrelated distributions can share the namespace.
+    Regular and namespace-package directories are bounded targets. Per-file ownership
+    permits several distributions to contribute safely without creating managed
+    descendants beneath a package link.
 
     :param source: Staged component root.
     :param destination: Configured shared container root.
     :yields: Staged source and active target path pairs.
     """
     for child in sorted(source.iterdir()):
-        target = destination / child.name
-        if child.is_dir() and not child.name.endswith((".dist-info", ".data", ".libs", ".dylibs")):
-            if not (child / "__init__.py").is_file():
-                yield from _target_sources(child, target)
-                continue
-        yield child, target
+        yield child, destination / child.name
+
+
+def _owned_target_files(record: dict, destination: Path) -> dict:
+    """Return one artifact's inventory relative to a managed target.
+
+    Older centralized records predate per-target ownership. Derive their view from
+    the component inventory so existing installations remain removable.
+
+    :param record: Installed artifact ownership record.
+    :param destination: Managed target whose owned files are requested.
+    :return: Relative paths mapped to content digests and modes.
+    """
+    recorded = record.get("target_files", {}).get(str(destination))
+    if recorded is not None:
+        return recorded
+    boundary = Path(
+        record.get("scripts_path", "")
+        if record.get("component") == "scripts"
+        else record.get("library_boundary", "")
+    )
+    try:
+        prefix = destination.relative_to(boundary).as_posix()
+    except ValueError:
+        return {}
+    result = {}
+    for name, digest in record.get("files", {}).items():
+        if name == prefix:
+            result["."] = digest
+        elif name.startswith(prefix + "/"):
+            result[name[len(prefix) + 1 :]] = digest
+    return result
+
+
+def _remove_owned_files(staged: Path, owned: dict, protected: set) -> None:
+    """Remove replaced ownership from a staged target while retaining shared files."""
+    for name in owned:
+        if name in protected:
+            continue
+        path = staged if name == "." else staged / name
+        if path.is_file() or path.is_symlink():
+            path.unlink()
+    if staged.is_dir():
+        for path in sorted(staged.rglob("*"), key=lambda value: len(value.parts), reverse=True):
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+
+
+def _merge_target(source: Path, staged: Path, destination: Path, owner: str) -> None:
+    """Merge a candidate target, accepting only byte-for-byte identical overlaps."""
+    if source.is_file():
+        if staged.exists():
+            if _target_inventory(staged) != _target_inventory(source):
+                raise InstallError(
+                    f"Package target collision at {destination}: conflicting file from {owner}"
+                )
+            return
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, staged)
+        return
+    if staged.exists() and not staged.is_dir():
+        raise InstallError(f"Package target collision at {destination}: {owner}")
+    staged.mkdir(parents=True, exist_ok=True)
+    for source_path in sorted(source.rglob("*")):
+        relative = source_path.relative_to(source)
+        target = staged / relative
+        if source_path.is_dir():
+            if target.exists() and not target.is_dir():
+                raise InstallError(
+                    f"Package target collision at {destination}: conflicting {relative}"
+                )
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            if target.is_dir() or _target_inventory(target) != _target_inventory(source_path):
+                raise InstallError(
+                    f"Package target collision at {destination}: conflicting {relative}"
+                )
+            continue
+        shutil.copy2(source_path, target)
 
 
 def plan(
-    groups: Groups, force: bool, deploy_root: Path
+    groups: Groups, force: bool, deploy_root: Path, temporary: Path
 ) -> Tuple[List[TargetPublication], List[InstalledArtifact]]:
     """Convert staged wheels into package-level target publications.
 
     Configured library and bin roots remain ordinary containers. Packages, metadata
     directories, bundled libraries, and commands become independent targets within
-    the formatted shared or runtime-specific path.
+    the formatted shared or runtime-specific path. When distributions contribute to
+    the same regular package directory, only that logical target is composed.
 
     :param groups: Staged wheel components grouped by configured logical root.
     :param force: Publish new payload revisions even when content is unchanged.
     :param deploy_root: Deployment root owning centralized target records.
+    :param temporary: Workspace for composing targets shared by multiple distributions.
     :return: Target publications and complete proposed artifact records.
     :raises InstallError: If ownership, integrity, or target collisions are unsafe.
     """
@@ -358,7 +448,8 @@ def plan(
     current_targets, current_artifacts = _active_targets(store)
     proposed_artifacts = dict(current_artifacts)
     publications: Dict[Path, TargetPublication] = {}
-    planned_owners: Dict[Path, str] = {}
+    candidates = defaultdict(list)
+    updated_owners = set()
     script_pairs = {
         (
             addition[2]["name"],
@@ -389,20 +480,22 @@ def plan(
                         and old_record.get("scripts_path") == selection["scripts_path"]
                     ):
                         for obsolete in old_record.get("managed_targets", []):
-                            target = Path(obsolete)
-                            publications[target] = TargetPublication(target, delete=True)
+                            candidates[Path(obsolete)]
                         proposed_artifacts.pop(old_owner, None)
-            record = InstalledArtifact(**selection, files=inventory(contents))
+                        updated_owners.add(old_owner)
+            record = InstalledArtifact(**selection, files=inventory(contents), target_files={})
             if old:
                 record["targets"] = sorted(set(old["targets"] + record["targets"]))
                 record["compatibility"] = {**old["compatibility"], **record["compatibility"]}
             targets = list(_target_sources(contents, boundary))
             managed = [str(destination) for _, destination in targets]
             record["managed_targets"] = managed
+            record["target_files"] = {
+                str(destination): _target_inventory(source) for source, destination in targets
+            }
             old_targets = set(old.get("managed_targets", [])) if old else set()
             for obsolete in sorted(old_targets - set(managed)):
-                destination = Path(obsolete)
-                publications[destination] = TargetPublication(destination, delete=True)
+                candidates[Path(obsolete)]
             for source, destination in targets:
                 managed_ancestor = next(
                     (target for target in current_targets if target in destination.parents), None
@@ -411,37 +504,11 @@ def plan(
                     raise InstallError(
                         f"Target {destination} is beneath managed target {managed_ancestor}"
                     )
-                existing = current_targets.get(destination)
-                existing_owners = (
-                    set(existing.get("state", {}).get("artifacts", {})) if existing else set()
-                )
-                if existing_owners and existing_owners != {owner}:
-                    raise InstallError(f"Target is owned by another package: {destination}")
                 if os.path.lexists(destination) and not destination.is_symlink():
                     raise InstallError(f"Refusing unmanaged destination: {destination}")
-                other = planned_owners.get(destination)
-                if other and other != owner:
-                    raise InstallError(f"Package target collision at {destination}")
-                planned_owners[destination] = owner
-                state = {"artifacts": {owner: record}}
-                if (
-                    not force
-                    and existing
-                    and existing.get("inventory") == _target_inventory(source)
-                    and existing.get("state") == state
-                ):
-                    continue
-                publications[destination] = TargetPublication(
-                    destination,
-                    source,
-                    state,
-                    reuse=not force,
-                    support_links=tuple(
-                        (Path(path), target)
-                        for path, target in record.get("support_links", {}).items()
-                    ),
-                )
+                candidates[destination].append((owner, source, record))
             proposed_artifacts[owner] = record
+            updated_owners.add(owner)
             before = old["version"] if old else "absent"
             log.info(
                 "%s: %s -> %s at %s",
@@ -451,6 +518,68 @@ def plan(
                 boundary,
                 extra={"status": "addition" if old is None else "success"},
             )
+
+    for number, (destination, additions) in enumerate(sorted(candidates.items())):
+        existing = current_targets.get(destination)
+        current = existing.get("state", {}).get("artifacts", {}) if existing else {}
+        incoming = {owner: record for owner, _, record in additions}
+        retained = {
+            owner: record
+            for owner, record in current.items()
+            if owner not in updated_owners
+            or str(destination) in proposed_artifacts.get(owner, {}).get("managed_targets", [])
+        }
+        retained.update(incoming)
+        if not retained:
+            publications[destination] = TargetPublication(destination, delete=True)
+            continue
+        state = {"artifacts": retained}
+        if len(retained) == 1 and len(additions) == 1:
+            source = additions[0][1]
+        else:
+            source = temporary / f"composite-{number}"
+            retained_current = {
+                owner: record
+                for owner, record in current.items()
+                if owner in retained and owner not in incoming
+            }
+            if retained_current:
+                if destination.is_dir():
+                    shutil.copytree(
+                        destination, source, ignore=shutil.ignore_patterns("__pycache__")
+                    )
+                else:
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(destination, source)
+            protected = {
+                name
+                for record in retained_current.values()
+                for name in _owned_target_files(record, destination)
+            }
+            for owner, record in current.items():
+                if owner not in retained_current:
+                    _remove_owned_files(source, _owned_target_files(record, destination), protected)
+            for owner, candidate, _ in additions:
+                _merge_target(candidate, source, destination, owner)
+        if (
+            not force
+            and existing
+            and existing.get("inventory") == _target_inventory(source)
+            and existing.get("state") == state
+        ):
+            continue
+        support_links = {
+            (Path(path), target)
+            for record in retained.values()
+            for path, target in record.get("support_links", {}).items()
+        }
+        publications[destination] = TargetPublication(
+            destination,
+            source,
+            state,
+            reuse=not force,
+            support_links=tuple(sorted(support_links)),
+        )
 
     return list(publications.values()), list(proposed_artifacts.values())
 
@@ -503,7 +632,7 @@ def install(args: argparse.Namespace) -> int:
                     raise InstallError(
                         "Local dist.json preflight failed; no packages were published"
                     )
-            changes, records = plan(groups, args.force, policy.deploy_root)
+            changes, records = plan(groups, args.force, policy.deploy_root, temporary)
             records.extend(project_records)
             check_script_pairs(records)
             check_targets = {target.label: target for target in targets}

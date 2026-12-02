@@ -280,10 +280,14 @@ tools/bin/
 ```
 
 A package upgrade switches only that package's targets. Other packages and unmanaged
-neighbors in the shared container are left alone. Namespace package directories are
-ordinary containers too; their owned children are independent targets so several
-distributions can share a namespace. Runtime-specific wheels use the same independent
-target model. Bundled native-library directories such as `.libs` or `.dylibs`
+neighbors in the shared container are left alone. Split distributions may contribute
+to the same regular package directory: Distman composes that one target, records file
+ownership per distribution, and accepts overlapping files only when their bytes and
+modes match. Upgrade and uninstall rebuild the target while retaining files owned by
+the other distributions. Namespace package directories use the same composed-target
+model, so several distributions can share a namespace without creating managed child
+links beneath it. Runtime-specific wheels use the same independent target model. Bundled
+native-library directories such as `.libs` or `.dylibs`
 are package-owned directory targets rather than namespace containers. Distman also
 maintains a structural link in the revision namespace so loader paths relative to a
 versioned extension module continue to resolve. Package/version tokens in a custom
@@ -293,9 +297,9 @@ model.
 Generated entrypoints can coexist in a shared bin: Linux/macOS use `tool`, Windows
 uses `tool.exe`. `--platform all` generates both forms, including when run on Linux.
 Installing another platform later preserves existing launcher variants; upgrading
-regenerates recorded variants and removes obsolete commands. A command, module, or
-package target already owned by another distribution is a collision. Unmanaged files
-with other names in a shared container are preserved.
+regenerates recorded variants and removes obsolete commands. Differing content at an
+owned command, module, or package path is a collision. Unmanaged files with other
+names in a shared container are preserved.
 
 Dependency validation follows each package's recorded runtimes and considers all
 versions retained by custom package/version runtime paths. Adding Windows support for
@@ -378,8 +382,9 @@ distribution target has its own revision history.
 
 All new distman-owned package metadata lives under `${DEPLOY_ROOT}/.distman/`. Target
 revision records contain the package version, sanitized wheel source, declared
-dependencies, runtime selections, active payload, file hashes, modes, and owned
-targets. Incremental snapshots select the active revision record for each target.
+dependencies, runtime selections, active payload, file hashes, modes, owned
+targets, and per-target file ownership for composed packages. Incremental snapshots
+select the active revision record for each target.
 There is no `.distman-install.json` inside new package payloads or shared containers.
 
 Python's standard `.dist-info` directories remain package content. Older deployments

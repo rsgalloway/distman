@@ -48,7 +48,7 @@ from packaging.utils import canonicalize_name
 from distman import config, util
 from distman.deployment import TargetPublication, publish_targets
 from distman.install import InstallError
-from distman.install.command import _active_targets
+from distman.install.command import _active_targets, _owned_target_files
 from distman.install.models import InstalledArtifact
 from distman.install.ownership import check_script_pairs, target_requirements, validate_files
 from distman.install.targets import Target
@@ -259,6 +259,11 @@ def _selection_updates(
                     )
                 }
                 retained["managed_targets"] = [str(target) for target in sorted(retained_targets)]
+                if "target_files" in retained:
+                    retained["target_files"] = {
+                        str(target): retained["target_files"][str(target)]
+                        for target in sorted(retained_targets)
+                    }
                 scripts_root = Path(record["scripts_path"])
                 retained["files"] = {
                     name: digest
@@ -322,6 +327,9 @@ def _rewrite_launcher_record(
     if name not in record["files"]:
         raise InstallError(f"Wheel RECORD is absent from ownership metadata: {destination}")
     record["files"][name] = inventory(staged)["RECORD"]
+    target_files = record.get("target_files", {}).get(str(destination))
+    if target_files is not None:
+        target_files["RECORD"] = inventory(staged)["RECORD"]
 
 
 def _plan_targets(
@@ -377,13 +385,29 @@ def _plan_targets(
         if not removed and not record_updates:
             publications.append(TargetPublication(destination, state={"artifacts": retained}))
             continue
+        protected = {
+            name
+            for record in retained.values()
+            for name in _owned_target_files(record, destination)
+        }
+        removable = {
+            name
+            for record in removed
+            for name in _owned_target_files(record, destination)
+            if name not in protected
+        }
+        if not removable and not record_updates:
+            publications.append(TargetPublication(destination, state={"artifacts": retained}))
+            continue
         if not destination.is_dir():
             raise InstallError(f"Cannot revise non-directory target: {destination}")
         staged = temporary / f"target-{number}"
         shutil.copytree(destination, staged, ignore=shutil.ignore_patterns("__pycache__"))
         for record in removed:
-            for name in record["files"]:
-                path = staged / name
+            for name in _owned_target_files(record, destination):
+                if name in protected:
+                    continue
+                path = staged if name == "." else staged / name
                 if path.is_file():
                     path.unlink()
         for record, removed_launchers in record_updates:

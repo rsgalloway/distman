@@ -93,7 +93,10 @@ A receipt records the runtimes selected for each package. Dependency validation
 starts with those runtimes and follows reachable shared dependencies; it does not
 assign every retained pure-Python application to every newly requested platform.
 Installed dependencies in separate configured package roots participate in checks
-and locking without being copied or republished.
+and locking without being copied or republished. Split wheel distributions such as
+PySide6 may contribute files to one regular package directory. The planner composes
+only that logical target in private staging, accepts identical overlaps, and records
+per-distribution file ownership so upgrade and uninstall preserve retained contributors.
 
 Shared generated entrypoints become independent command targets, with POSIX and
 Windows variants recorded under one package component. Staging regenerates variants

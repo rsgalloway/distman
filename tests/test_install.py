@@ -207,9 +207,9 @@ def test_dependencies_namespaces_and_upgrade(installation: Tuple[Path, Path]) ->
     assert not (target / "obsolete.py").exists()
     assert not (target / "app-1.0.dist-info").exists()
     wheel(wheels, "dep", "2.0", files={"space/dep.py": b"VALUE=2\n"})
-    previous = os.readlink(target / "space/dep.py")
+    previous = os.readlink(target / "space")
     assert invoke(wheels, "dep==2") == 1
-    assert os.readlink(target / "space/dep.py") == previous
+    assert os.readlink(target / "space") == previous
     assert read_state(target)["artifacts"]["dep"]["version"] == "1.0"
 
 
@@ -226,6 +226,93 @@ def test_collision_and_tampering_fail_closed(installation: Tuple[Path, Path]) ->
     (target / "shared.py").write_bytes(b"changed")
     assert invoke(wheels, "one", "--force") == 1
     assert os.readlink(target / "shared.py") == original
+
+
+def test_split_distributions_compose_regular_package_target(
+    installation: Tuple[Path, Path],
+) -> None:
+    """Compose, upgrade, and remove distributions sharing one regular package tree."""
+    root, wheels = installation
+    shared = b"# shared package initializer\n"
+    wheel(
+        wheels,
+        "suite-essentials",
+        files={
+            "Suite/__init__.py": shared,
+            "Suite/essential.py": b"VALUE = 1\n",
+            "shared_marker.py": b"MARKER = True\n",
+        },
+    )
+    wheel(
+        wheels,
+        "suite-addons",
+        files={"Suite/__init__.py": shared, "Suite/addon.py": b"VALUE = 1\n"},
+        requires=["suite-essentials"],
+    )
+    wheel(
+        wheels,
+        "suite-data",
+        files={"Suite/data/plugin.dat": b"plugin data\n"},
+        requires=["suite-essentials"],
+    )
+    wheel(
+        wheels,
+        "suite",
+        files={
+            "Suite/__init__.py": shared,
+            "Suite/config.py": b"ENABLED = True\n",
+            "shared_marker.py": b"MARKER = True\n",
+        },
+        requires=["suite-essentials", "suite-addons", "suite-data"],
+    )
+
+    assert invoke(wheels, "suite") == 0
+    library = root / "tools/lib/python"
+    package = library / "Suite"
+    assert package.is_symlink()
+    assert (package / "essential.py").read_text() == "VALUE = 1\n"
+    assert (package / "addon.py").read_text() == "VALUE = 1\n"
+    assert (package / "config.py").exists()
+    assert (package / "data/plugin.dat").read_text() == "plugin data\n"
+    assert (library / "shared_marker.py").is_symlink()
+
+    assert remove("suite") == 0
+    assert package.is_symlink()
+    assert not (package / "config.py").exists()
+    assert (package / "essential.py").exists()
+    assert (package / "addon.py").exists()
+    assert (package / "data/plugin.dat").exists()
+    assert (library / "shared_marker.py").is_symlink()
+
+    assert remove("suite-data") == 0
+    assert not (package / "data/plugin.dat").exists()
+    assert (package / "essential.py").exists()
+
+    wheel(
+        wheels,
+        "suite-addons",
+        "2.0",
+        files={"Suite/__init__.py": shared, "Suite/addon.py": b"VALUE = 2\n"},
+        requires=["suite-essentials"],
+    )
+    assert invoke(wheels, "suite-addons==2") == 0
+    assert (package / "essential.py").read_text() == "VALUE = 1\n"
+    assert (package / "addon.py").read_text() == "VALUE = 2\n"
+
+    wheel(
+        wheels,
+        "conflict",
+        files={"Suite/__init__.py": b"# incompatible initializer\n"},
+    )
+    previous = os.readlink(package)
+    assert invoke(wheels, "conflict") == 1
+    assert os.readlink(package) == previous
+    assert (package / "essential.py").exists()
+
+    assert remove("suite-addons") == 0
+    assert package.is_symlink()
+    assert not (package / "addon.py").exists()
+    assert (package / "essential.py").exists()
 
 
 def test_matrix_deduplicates_pure_wheels(installation: Tuple[Path, Path]) -> None:
@@ -2363,10 +2450,10 @@ def test_upgrade_replaces_directory_with_file(installation: Tuple[Path, Path]) -
     wheel(wheels, files={"item/old.txt": b"old"})
     assert invoke(wheels, "sample==1") == 0
     wheel(wheels, version="2.0", files={"item": b"new"})
-    assert invoke(wheels, "sample==2") == 1
+    assert invoke(wheels, "sample==2") == 0
     library = root / "tools/lib/python"
-    assert (library / "item/old.txt").read_bytes() == b"old"
-    assert read_state(library)["artifacts"]["sample"]["version"] == "1.0"
+    assert (library / "item").read_bytes() == b"new"
+    assert read_state(library)["artifacts"]["sample"]["version"] == "2.0"
     assert remove("sample") == 0
 
 
