@@ -14,7 +14,7 @@ and custom package integrations remain separate future work.
 | Package removal | Implemented | Per-target unlink, version/runtime selection, dependency checks, retained history, and optional `--delete` |
 | Local packaging, requirements-only, dist-only, and combined projects | Implemented | Exact-directory discovery; dist.json owns custom publication; project tests |
 | Bounded architecture refactor | Implemented | Central CLI, shared policy, separate dist command/domain modules, journaled package publication; [architecture audit](architecture.md) |
-| Configurable shared/runtime libraries and bins | Implemented | Four DISTMAN path templates, packaged fallback, active overrides, custom-layout tests |
+| Configurable compatibility-scope libraries and bins | Implemented | Eight DISTMAN path templates, packaged fallback, active overrides, custom-layout tests |
 | Complete wheel contents and ownership | Implemented | Per-package targets, central ownership/inventory, metadata, resources, scripts, RECORD, namespaces, collisions, and integrity checks |
 | Shared cross-platform generated entrypoints | Implemented | POSIX `tool` plus Windows `tool.exe`; combined/sequential installs, upgrades, removal, and idempotency tests |
 | Retained dependency validation | Implemented | Configured runtime-root discovery, recorded target scopes, transitive shared dependencies, conflict rejection |
@@ -367,7 +367,7 @@ These are future design considerations, not reasons to migrate storage now.
 
 The original [package installation issue](https://github.com/rsgalloway/distman/issues/91)
 is covered by pip-backed requirements and local-project acquisition, compatible
-wheel selection, configurable shared/runtime paths, preserved metadata and
+wheel selection, configurable compatibility-scope paths, preserved metadata and
 ownership, dry runs, idempotency, documented module boundaries, and regression
 tests. Existing dist.json publication remains available. Package uninstall,
 cooperating-writer locks, and journaled package recovery extend that scope.
@@ -510,26 +510,37 @@ newly installed packages visible without editing or reloading the environment:
 
 ```yaml
 DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
-DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/python{python_version}/lib/python'
+DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/lib/python'
 DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/python{python_version}/bin'
+DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/bin'
 DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
 ```
 
-The envstack environment adds its resolved shared and active-runtime library paths
-to `PYTHONPATH` and its bin paths to `PATH`. It must also select a compatible Python
+The envstack environment adds its resolved runtime, platform, Python, and shared
+library paths to `PYTHONPATH`, in that order, and does the same for `PATH`. It must also select a compatible Python
 interpreter. Distman formats runtime tokens during installation and publishes every
 wheel-owned package, module, metadata directory, data target, and command as an
 independently versioned target in the corresponding stable container.
 
-Runtime library publication uses `DISTMAN_RUNTIME_LIB_PATH` as its boundary.
-Generated and wheel-provided scripts use `DISTMAN_RUNTIME_BIN_PATH`. Existing
-ownership, collision, dependency, journaling, and rollback checks apply to each
-independent target.
+Wheel tags determine whether publication uses the shared, Python, platform, or
+runtime boundary. Generated and wheel-provided scripts use the matching bin scope.
+Existing ownership, collision, dependency, journaling, and rollback checks apply to
+each independent target. Stable-ABI wheels such as `cp310-abi3-win_amd64` share one
+platform/architecture container across compatible selected Python runtimes.
 
-Custom runtime templates preserve the side-by-side package/version model:
+Custom scope templates preserve the side-by-side package/version model:
 
 ```yaml
+DISTMAN_SHARED_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/lib/python'
+DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/lib/python'
+DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/lib/python'
 DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_SHARED_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/bin'
+DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/bin'
+DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/bin'
 DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 

@@ -63,7 +63,7 @@ class Provenance(TypedDict):
 class Selection(Provenance):
     """Provenance plus the runtimes sharing an artifact's installed payload.
 
-    :ivar pure: Whether the wheel has only platform/ABI-independent tags.
+    :ivar scope: Compatibility path scope: shared, python, platform, or runtime.
     :ivar targets: Runtime labels sharing this selection.
     :ivar compatibility: Full Python compatibility version for each runtime label.
     :ivar acquisition: Description of the packaging-tool resolution source.
@@ -75,7 +75,7 @@ class Selection(Provenance):
     :ivar support_links: Stable revision-namespace links required by native payloads.
     """
 
-    pure: bool
+    scope: str
     targets: List[str]
     compatibility: Dict[str, str]
     acquisition: str

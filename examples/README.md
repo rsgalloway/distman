@@ -4,16 +4,29 @@ These configurations keep deployment policy and runtime paths together, with
 TOOLS_ROOT defined once per layout. They use the current deployment commands, without
 requiring the proposed recipe catalog.
 
+## Two files, two jobs
+
+- `distman.env` defines **installation policy** with tokenized path templates such
+  as `{platform}`, `{arch}`, and `{python_version}`. Distman resolves them while
+  installing each wheel.
+- `tools.env` defines **activation paths**. Envstack resolves concrete paths for the
+  current runtime and adds them to `PYTHONPATH` and `PATH`.
+
+Both files use the same `DISTMAN_*` variable names so the active concrete paths
+override the installation templates. Installation and activation therefore point at
+the same containers. The flat example combines both jobs in one `default.env`; the
+default example keeps them separate.
+
 | Example | Files | Layout |
 |---|---|---|
-| [Flat](flat/default.env) | All settings in default.env; distman.env only includes default | Pure and binary packages share one root for one runtime |
-| [Default](default/default.env) | default.env → tools.env → distman.env | Shared pure libraries and stable active-runtime containers |
+| [Flat](flat/default.env) | All settings in default.env; distman.env only includes default | All compatibility scopes share one root for one runtime |
+| [Default](default/default.env) | default.env → tools.env → distman.env | Four compatibility scopes in stable containers |
 | [NumPy](numpy/numpy.env) | A package environment layered over the default example | Advanced package/version-isolated binary layout |
 
 ## Shared PATH setup
 
-Both base layouts add their configured shared and active-runtime bin directories
-to PATH and library directories to PYTHONPATH. The installer writes wheel
+Both base layouts add their configured runtime, platform, Python-specific, and shared
+bin directories to PATH and library directories to PYTHONPATH. The installer writes wheel
 entrypoints into those configured bin directories.
 
 The default example contains no package-specific settings. NumPy is an optional,
@@ -21,21 +34,38 @@ separate example; it does not get included automatically by default.env.
 
 ## Before starting
 
-Use a Python environment with `distman[install]` and envstack available. From the
-distman checkout, save the absolute examples location and select the application's
-Python major/minor version and normalized architecture:
+Use a Python environment with `distman[install]` and envstack 1.1.0 or newer.
+Envstack injects the current platform, normalized architecture, and Python major/minor
+as reserved runtime metadata. From the distman checkout, save only the absolute
+examples location:
 
 ```bash
 DISTMAN_EXAMPLES="$PWD/examples"
-export PYVERSION=$(python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')")
-export PYARCH=$(python -c "import platform; print({'amd64':'x86_64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()))")
 ```
 
 Use one base layout at a time and select the same files for deployment and
 activation through ENVPATH. Exported ROOT, ENV, DEPLOY_ROOT, TOOLS_ROOT, and
-DISTMAN_* values still override file policy. Default deployments go beneath
-`~/.local/distman-examples`. Commands below use a POSIX shell; envstack normalizes
+DISTMAN_* values still override file policy. Both base examples use the packaged
+`~/.local/distman/${ENV}` deployment root and default to `ENV=prod`, so installing
+with or without an example selects the same root and tier. The flat and layered
+examples define different layouts; use one layout for a populated deployment rather
+than switching between them. Commands below use a POSIX shell; envstack normalizes
 search-path separators on Windows.
+
+### Override ROOT and ENV
+
+`ROOT` is the deployment base directory, and the default final root is
+`${ROOT}/${ENV}`. Supply the same overrides for installation and launch:
+
+```bash
+ROOT=/studio/distman ENV=dev ENVPATH="$DISTMAN_EXAMPLES/default" \
+  envstack -- distman install pyside6
+ROOT=/studio/distman ENV=dev ENVPATH="$DISTMAN_EXAMPLES/default" \
+  envstack -- pyside6-designer
+```
+
+Active values override `distman.env`. For a permanent configuration, define `ROOT`
+and `ENV` in an envstack file included by both installation and application stacks.
 
 ## Flat
 
@@ -55,7 +85,7 @@ envstack -- distman install packaging --yes
 envstack -- python -c "import packaging; print(packaging.__file__)"
 ```
 
-Both pure and binary packages use `${TOOLS_ROOT}/lib/python`. No package-specific
+Every wheel compatibility scope uses `${TOOLS_ROOT}/lib/python`. No package-specific
 environment file is needed. Use exactly one platform, architecture, and Python
 runtime per root. Packages form one compatible environment; restore matching library and bin
 revisions when rolling it back.
@@ -77,12 +107,12 @@ export ENVPATH="$PWD"
 envstack -- distman install packaging --dryrun
 envstack -- distman install packaging --yes
 envstack -- python -c "import packaging; print(packaging.__file__)"
-envstack tools -r TOOLS_ROOT DISTMAN_RUNTIME_LIB_PATH PYTHONPATH PATH
+envstack tools -r TOOLS_ROOT DISTMAN_PLATFORM_LIB_PATH DISTMAN_RUNTIME_LIB_PATH PYTHONPATH PATH
 ```
 
-TOOLS_ROOT is defined only in distman.env. The default stack selects the host
-platform and the configured PYARCH and PYVERSION, exposes the matching runtime
-containers, and supplies those resolved paths to Distman. Pure and binary packages
+TOOLS_ROOT is defined only in distman.env. Envstack 1.1.0 supplies
+`ENVSTACK_PLATFORM`, `ENVSTACK_ARCH`, and `ENVSTACK_PYVERSION`; the tools stack uses
+them to expose runtime, platform, Python-specific, and shared containers. Packages
 therefore become available without a package-specific environment file.
 
 ## NumPy advanced layout
@@ -95,8 +125,6 @@ default configuration rather than copying the base files:
 ```bash
 cd "$DISTMAN_EXAMPLES/numpy"
 export ENVPATH="$DISTMAN_EXAMPLES/numpy:$DISTMAN_EXAMPLES/default"
-export PYVERSION=$(python -c "import sys; print(str(sys.version_info[0]) + '.' + str(sys.version_info[1]))")
-export PYARCH=$(python -c "import platform; print({'amd64':'x86_64','aarch64':'arm64'}.get(platform.machine().lower(), platform.machine().lower()))")
 export NUMPY_VERSION=2.2.6
 envstack numpy -- distman install "numpy==$NUMPY_VERSION" --dryrun
 envstack numpy -- distman install "numpy==$NUMPY_VERSION" --yes
@@ -104,11 +132,10 @@ envstack numpy -- python -c "import numpy; print(numpy.__version__, numpy.__file
 envstack numpy -- python -m numpy.f2py -v
 ```
 
-Use a supported CPython runtime such as Python 3.11 for NumPy 2.2.6. Runtime
-variables come from the application's Python; embedded applications may need
-explicit values. Re-evaluate these variables when changing interpreters. Detection
-runs before activation because command substitution inside envstack's default
-stack can recursively reload that stack.
+Use a supported CPython runtime such as Python 3.11 for NumPy 2.2.6. Envstack's
+reserved runtime metadata follows the interpreter running envstack. Embedded
+applications using another interpreter must resolve or override activation paths for
+that interpreter explicitly.
 
 The include chain is `numpy → tools → distman`; the base default stack remains
 package-independent. NumPy adds its resolved import root to PYTHONPATH and the sibling runtime

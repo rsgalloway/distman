@@ -419,6 +419,12 @@ def test_runtime_library_path_defaults_to_environment_container(
     assert policy.path("DISTMAN_RUNTIME_LIB_PATH", artifact, target) == (
         root / f"tools/{target_platform}/x86_64/python3.11/lib/python"
     )
+    assert policy.path("DISTMAN_PYTHON_LIB_PATH", artifact, target) == (
+        root / "tools/python3.11/lib/python"
+    )
+    assert policy.path("DISTMAN_PLATFORM_LIB_PATH", artifact, target) == (
+        root / f"tools/{target_platform}/x86_64/lib/python"
+    )
 
 
 def test_runtime_library_path_formats_package_and_version(
@@ -553,14 +559,114 @@ def test_runtime_target_can_live_beneath_managed_container(
     assert (shared / "native/native/1.0/linux/x86_64/python3.11/lib/python/native").is_symlink()
 
 
+@pytest.mark.parametrize(
+    ("tag", "scope", "native"),
+    [
+        ("py3-none-any", "shared", False),
+        ("cp311-none-any", "python", False),
+        ("py3-none-win_amd64", "platform", True),
+        ("cp38-abi3-win_amd64", "platform", True),
+        ("cp311-cp311-win_amd64", "runtime", True),
+    ],
+)
+def test_wheel_compatibility_scope(tmp_path: Path, tag: str, scope: str, native: bool) -> None:
+    """Classify independent platform and Python compatibility dimensions."""
+    target = expand_targets("windows", "x86_64", "3.11")[0]
+    artifact = inspect_wheel(wheel(tmp_path, tag=tag), target)
+    assert artifact.scope == scope
+    assert artifact.native is native
+
+
+def test_legacy_scope_metadata_has_actionable_error(
+    installation: Tuple[Path, Path], capsys: pytest.CaptureFixture
+) -> None:
+    """Explain how to replace an unreleased pre-scope deployment."""
+    root, wheels = installation
+    wheel(wheels)
+    assert invoke(wheels, "sample") == 0
+    store = Store(root)
+    for reference in store.selections().values():
+        if reference is None:
+            continue
+        state = store.read(reference)
+        changed = False
+        for record in state.get("state", {}).get("artifacts", {}).values():
+            if record.get("name") == "sample":
+                record.pop("scope", None)
+                changed = True
+        if changed:
+            store.write(reference, state)
+    capsys.readouterr()
+
+    assert invoke(wheels, "sample", "--dryrun") == 1
+    output = capsys.readouterr().out
+    assert "metadata predates wheel compatibility scopes" in output
+    assert str(root) in output
+    assert ("rmdir /s /q" if os.name == "nt" else "rm -rf") in output
+
+
 def test_abi3_and_requires_python(tmp_path: Path) -> None:
     """Recognize stable ABI wheels and reject incompatible Python constraints."""
     artifact = wheel(tmp_path, tag="cp38-abi3-win_amd64", python=">=3.8")
     for target in expand_targets("windows", "x86_64", "3.11,3.12"):
-        assert not inspect_wheel(artifact, target).pure
+        inspected = inspect_wheel(artifact, target)
+        assert not inspected.pure
+        assert inspected.scope == "platform"
     incompatible = wheel(tmp_path, "new", python=">=3.13")
     with pytest.raises(InstallError, match="Incompatible"):
         inspect_wheel(incompatible, expand_targets("windows", "x86_64", "3.12")[0])
+
+
+def test_python_and_platform_scopes_share_only_compatible_dimensions(
+    installation: Tuple[Path, Path],
+) -> None:
+    """Publish middle-scope wheels once across their compatible target dimension."""
+    root, wheels = installation
+    wheel(wheels, "python-only", tag="cp311-none-any")
+    assert (
+        invoke(
+            wheels,
+            "python-only",
+            "--platform",
+            "linux,windows",
+            "--arch",
+            "x86_64",
+            "--python",
+            "3.11",
+        )
+        == 0
+    )
+    python_root = root / "tools/python3.11/lib/python"
+    assert (python_root / "python_only").is_symlink()
+    python_record = read_state(python_root)["artifacts"]["python-only"]
+    assert python_record["scope"] == "python"
+    assert set(python_record["targets"]) == {
+        "linux-x86_64-cp311",
+        "windows-x86_64-cp311",
+    }
+
+    wheel(wheels, "stable", tag="cp38-abi3-win_amd64", python=">=3.8")
+    assert (
+        invoke(
+            wheels,
+            "stable",
+            "--platform",
+            "windows",
+            "--arch",
+            "x86_64",
+            "--python",
+            "3.11,3.12",
+        )
+        == 0
+    )
+    platform_root = root / "tools/windows/x86_64/lib/python"
+    assert (platform_root / "stable").is_symlink()
+    platform_record = read_state(platform_root)["artifacts"]["stable"]
+    assert platform_record["scope"] == "platform"
+    assert set(platform_record["targets"]) == {
+        "windows-x86_64-cp311",
+        "windows-x86_64-cp312",
+    }
 
 
 def test_activation_failure_restores_prior_links(
@@ -1776,7 +1882,7 @@ def test_windows_native_package_sibling_bridges(
     root, wheels = installation
     for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
         monkeypatch.delenv(key)
-    tag = "cp311-cp311-win_amd64"
+    tag = "cp38-abi3-win_amd64"
     wheel(
         wheels,
         "shiboken6",
@@ -1793,7 +1899,7 @@ def test_windows_native_package_sibling_bridges(
     target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
 
     assert invoke(wheels, "pyside6", *target) == 0
-    library = root / "tools/windows/x86_64/python3.11/lib/python"
+    library = root / "tools/windows/x86_64/lib/python"
     pyside_revision = (library / "PySide6").resolve()
     sibling = pyside_revision.parent / "shiboken6"
     assert sibling.is_symlink()
@@ -1812,7 +1918,7 @@ def test_windows_native_package_sibling_bridges_are_backfilled(
     root, wheels = installation
     for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
         monkeypatch.delenv(key)
-    tag = "cp311-cp311-win_amd64"
+    tag = "cp38-abi3-win_amd64"
     wheel(
         wheels,
         "shiboken6",
@@ -1831,7 +1937,7 @@ def test_windows_native_package_sibling_bridges_are_backfilled(
     monkeypatch.setattr(install_command, "_native_support_links", lambda *args: {})
 
     assert invoke(wheels, "pyside6", *target) == 0
-    library = root / "tools/windows/x86_64/python3.11/lib/python"
+    library = root / "tools/windows/x86_64/lib/python"
     sibling = (library / "PySide6").resolve().parent / "shiboken6"
     assert not os.path.lexists(sibling)
 

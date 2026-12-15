@@ -33,6 +33,7 @@
 
 import argparse
 import os
+import shlex
 import shutil
 import tempfile
 from collections import defaultdict
@@ -60,6 +61,13 @@ from distman.metadata import Store
 from distman.operations import operation
 from distman.policy import Policy
 from distman.terminal import Spinner
+
+_SCOPE_PATHS = {
+    "shared": ("DISTMAN_SHARED_LIB_PATH", "DISTMAN_SHARED_BIN_PATH"),
+    "python": ("DISTMAN_PYTHON_LIB_PATH", "DISTMAN_PYTHON_BIN_PATH"),
+    "platform": ("DISTMAN_PLATFORM_LIB_PATH", "DISTMAN_PLATFORM_BIN_PATH"),
+    "runtime": ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"),
+}
 
 
 def collect(
@@ -108,7 +116,7 @@ def collect(
                 phase(f"Staging {artifact.name} {artifact.version}")
             provenance = Selection(
                 **artifact.provenance,
-                pure=artifact.pure,
+                scope=artifact.scope,
                 targets=[target.label],
                 compatibility={target.label: target.compatibility_python},
                 acquisition="pip resolution report",
@@ -124,19 +132,12 @@ def collect(
                 continue
             # pip may combine config files, environment and requirement-file indexes.
             # Do not invent an index of origin or persist credentials from these.
-            import_root = policy.path(
-                "DISTMAN_SHARED_LIB_PATH" if artifact.pure else "DISTMAN_RUNTIME_LIB_PATH",
-                artifact,
-                target,
-            )
+            library_key, scripts_key = _SCOPE_PATHS[artifact.scope]
+            import_root = policy.path(library_key, artifact, target)
             destination = import_root
             if ".." in destination.parts:
                 raise InstallError("Installation paths must not contain '..'")
-            scripts_root = policy.path(
-                "DISTMAN_SHARED_BIN_PATH" if artifact.pure else "DISTMAN_RUNTIME_BIN_PATH",
-                artifact,
-                target,
-            )
+            scripts_root = policy.path(scripts_key, artifact, target)
             if ".." in scripts_root.parts or scripts_root in destination.parents:
                 raise InstallError(f"Invalid or overlapping scripts root: {scripts_root}")
             external_scripts = (
@@ -159,9 +160,9 @@ def collect(
                 }
                 launcher_platforms.update(label.split("-")[0] for label in previous["targets"])
             for requested in targets:
-                shared_library = policy.path("DISTMAN_SHARED_LIB_PATH", artifact, requested)
-                shared_scripts = policy.path("DISTMAN_SHARED_BIN_PATH", artifact, requested)
-                if shared_library == import_root and shared_scripts == scripts_root:
+                requested_library = policy.path(library_key, artifact, requested)
+                requested_scripts = policy.path(scripts_key, artifact, requested)
+                if requested_library == import_root and requested_scripts == scripts_root:
                     launcher_platforms.add(requested.platform)
             identity = (
                 provenance["sha256"],
@@ -191,7 +192,7 @@ def collect(
                 selection["component"] = component
                 selection["support_links"] = (
                     _native_support_links(contents, boundary, target.platform)
-                    if component == "library" and not artifact.pure
+                    if component == "library" and artifact.native
                     else {}
                 )
                 previous = groups[boundary].get(owner)
@@ -275,6 +276,17 @@ def _validate_support_links(record: dict) -> None:
             raise InstallError(f"Native-library support target is missing: {path}")
 
 
+def _remove_root_command(root: Path) -> str:
+    """Return a platform-appropriate command for removing a deployment root.
+
+    :param root: Deployment root that must be recreated.
+    :return: Shell command suitable for the current platform.
+    """
+    if os.name == "nt":
+        return f'rmdir /s /q "{root}"'
+    return f"rm -rf {shlex.quote(str(root))}"
+
+
 def _active_targets(store: Store) -> Tuple[dict, dict]:
     """Read and verify centralized target ownership.
 
@@ -301,6 +313,15 @@ def _active_targets(store: Store) -> Tuple[dict, dict]:
             raise InstallError(f"Invalid centralized ownership for {destination}")
         for owner, record in owned.items():
             try:
+                scope = record.get("scope")
+                if scope is None:
+                    raise InstallError(
+                        "Deployment metadata predates wheel compatibility scopes. "
+                        "Remove and recreate this deployment:\n"
+                        f"  {_remove_root_command(store.root)}"
+                    )
+                if scope not in _SCOPE_PATHS:
+                    raise ValueError(f"unknown wheel compatibility scope: {scope}")
                 validate_files(record.get("files"))
                 target_files = record.get("target_files")
                 if target_files is not None:

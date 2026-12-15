@@ -104,6 +104,54 @@ class Artifact:
         return all(tag.abi == "none" and tag.platform == "any" for tag in self.tags)
 
     @property
+    def native(self) -> bool:
+        """Whether the wheel contains platform-specific payloads.
+
+        Platform wheels may carry DLLs or shared libraries even when their Python ABI
+        tag is ``none``.  Their native support directories therefore require the same
+        sibling-link handling as wheels with a compiled Python extension ABI.
+
+        :return: True when at least one wheel tag names a specific platform.
+        """
+        return any(tag.platform != "any" for tag in self.tags)
+
+    @property
+    def scope(self) -> str:
+        """Return the least-specific safe path scope declared by the wheel tags.
+
+        Wheel tags describe two independent compatibility dimensions: platform and
+        Python ABI. Universal wheels share both dimensions, ``abi3`` wheels share
+        Python runtimes on one platform/architecture, and exact CPython ABI wheels
+        require the complete runtime path.
+
+        :return: One of shared, python, platform, or runtime.
+        """
+        scopes = set()
+        for tag in self.tags:
+            platform_specific = tag.platform != "any"
+            if tag.abi == "abi3":
+                python_specific = False
+            elif tag.abi != "none":
+                python_specific = True
+            else:
+                python_specific = tag.interpreter not in ("py3", "py2")
+            scopes.add(
+                {
+                    (False, False): "shared",
+                    (False, True): "python",
+                    (True, False): "platform",
+                    (True, True): "runtime",
+                }[(platform_specific, python_specific)]
+            )
+        if "shared" in scopes:
+            return "shared"
+        if scopes == {"python"}:
+            return "python"
+        if scopes == {"platform"}:
+            return "platform"
+        return "runtime"
+
+    @property
     def provenance(self) -> Provenance:
         """Describe the original wheel and dependency declarations for its receipt.
 

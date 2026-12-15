@@ -41,13 +41,17 @@ are installed. The default layout is:
 
 ```yaml
 DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
-DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/python{python_version}/lib/python'
+DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/lib/python'
 DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/python{python_version}/bin'
+DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/bin'
 DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
 ```
 
-The corresponding envstack environment adds its resolved shared and active-runtime
-paths to `PYTHONPATH` and `PATH`. Because those container paths remain stable,
+The corresponding envstack environment adds the resolved paths from most specific to
+least specific: runtime, platform, Python, then shared. Because those container paths remain stable,
 installing another wheel does not require editing or reloading the environment.
 Distman publishes each wheel-owned package, module, metadata directory, data target,
 and command independently inside those containers. When split distributions contribute
@@ -60,30 +64,37 @@ consumers before publication; activation itself does not solve packages.
 
 ### Runtime metadata
 
-The remaining setup friction is selecting the active platform, normalized
-architecture, and Python major/minor for envstack's concrete `PYTHONPATH` and
-`PATH` values. The preferred follow-up is for envstack to expose reserved,
-normalized runtime metadata as proposed in its runtime-metadata issue. The default
-environment can then derive its concrete runtime paths without command substitution,
-`ALLOW_COMMANDS`, or manually exported `PYVERSION` and `PYARCH`.
+Envstack 1.1.0 injects reserved runtime metadata during every load:
+`ENVSTACK_PLATFORM`, `ENVSTACK_ARCH`, and `ENVSTACK_PYVERSION`. The default
+example uses those values to activate the current interpreter's concrete paths
+without command substitution, `ALLOW_COMMANDS`, or manually exported runtime
+variables. Architecture aliases are normalized to Distman's `x86_64` and `arm64`
+names.
 
-The Python value must describe the interpreter selected by the activated environment,
-not an unrelated interpreter used to run envstack. Until that contract exists, the
-examples accept explicit runtime values. This is environment-level setup and does
-not justify generating one env file per installed package.
+The Python value describes the interpreter running envstack. Applications embedding
+a different interpreter must supply an environment resolved for that interpreter or
+override the concrete activation paths explicitly. This remains environment-level
+setup and does not justify generating one env file per installed package.
 
 ## Installation policy
 
-A runtime-specific wheel uses `DISTMAN_RUNTIME_LIB_PATH` as its publication
-container, with scripts published into `DISTMAN_RUNTIME_BIN_PATH`. The packaged
-defaults are stable per-runtime containers and use the same independent-target
-behavior as shared pure-Python wheels.
+Distman chooses one of four publication scopes from wheel tags. Universal wheels use
+the shared container; interpreter-specific portable wheels use the Python container;
+platform/architecture wheels with stable ABI tags use the platform container; exact
+ABI wheels use the runtime container. Scripts use the corresponding bin scope. Every
+scope uses the same independent-target publication model.
 
-Package/version isolation remains an advanced opt-in encoded directly in those
-runtime templates:
+Package/version isolation remains an advanced opt-in encoded directly in all scope
+templates:
 
 ```yaml
+DISTMAN_SHARED_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/lib/python'
+DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/lib/python'
+DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/lib/python'
 DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+DISTMAN_SHARED_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/bin'
+DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/bin'
+DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/bin'
 DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 
@@ -113,7 +124,7 @@ remains:
 3. Packaged standalone defaults.
 
 Distman must report the effective deployment root. Dry runs and future diagnostic
-commands should also show resolved shared/runtime containers and policy sources.
+commands should also show resolved compatibility-scope containers and policy sources.
 It must not silently create or activate another environment when dependency
 validation fails.
 
@@ -121,8 +132,8 @@ validation fails.
 
 - Running `distman install PACKAGE` inside an envstack environment installs into
   that environment's configured deployment and runtime paths.
-- Pure and runtime-specific wheels and their dependencies are importable without
-  generated package env files.
+- Shared, Python-specific, platform-stable, and exact-runtime wheels and their
+  dependencies are importable without generated package env files.
 - Console entrypoints are available through stable environment bin paths.
 - One active package version per compatible environment is the default policy.
 - Separate environments can contain different package versions without sharing

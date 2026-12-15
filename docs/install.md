@@ -110,7 +110,7 @@ For example, Linux x86_64 Python 3.11 uses:
 ```
 
 Installation does not change the current shell. Activate an envstack environment
-that adds its shared and active-runtime paths to `PYTHONPATH` and `PATH`, then
+that adds its runtime, platform, Python-specific, and shared paths to `PYTHONPATH` and `PATH`, then
 run `distman install` inside it. The [default example](examples.md) supplies that
 complete environment-first setup.
 
@@ -129,10 +129,14 @@ variable expansion without assigning them package or deployment semantics.
 | `ENV` | Deployment tier used in the default root | `prod` |
 | `DEPLOY_ROOT` | Deployment root reported by the installer and used for deployment metadata | `${ROOT}/${ENV}` |
 | `TOOLS_ROOT` | Base directory used by the default package templates | `${DEPLOY_ROOT}/tools` |
-| `DISTMAN_SHARED_LIB_PATH` | Shared library import root for platform-independent wheels | See templates below |
-| `DISTMAN_RUNTIME_LIB_PATH` | Shared import container for one platform/architecture/Python runtime | See templates below |
-| `DISTMAN_SHARED_BIN_PATH` | Executables from platform-independent wheels | `${TOOLS_ROOT}/bin` |
-| `DISTMAN_RUNTIME_BIN_PATH` | Shared executable container for one runtime | See templates below |
+| `DISTMAN_SHARED_LIB_PATH` | Import root shared by platform- and Python-independent wheels | See templates below |
+| `DISTMAN_PYTHON_LIB_PATH` | Import root for platform-independent, Python-specific wheels | See templates below |
+| `DISTMAN_PLATFORM_LIB_PATH` | Import root for platform/architecture wheels shared across Python runtimes | See templates below |
+| `DISTMAN_RUNTIME_LIB_PATH` | Import root for one exact platform/architecture/Python runtime | See templates below |
+| `DISTMAN_SHARED_BIN_PATH` | Commands from platform- and Python-independent wheels | `${TOOLS_ROOT}/bin` |
+| `DISTMAN_PYTHON_BIN_PATH` | Commands from platform-independent, Python-specific wheels | See templates below |
+| `DISTMAN_PLATFORM_BIN_PATH` | Commands shared by Python runtimes on one platform/architecture | See templates below |
+| `DISTMAN_RUNTIME_BIN_PATH` | Commands for one exact runtime | See templates below |
 
 Policy is resolved in this order, with later values taking precedence:
 
@@ -146,7 +150,7 @@ Policy is resolved in this order, with later values taking precedence:
 4. Envstack expands the combined values; [pathbase](https://rsgalloway.github.io/pathbase/) formats the package templates.
 
 `DISTMAN_*` is the policy override namespace; arbitrary names in that namespace
-do not automatically gain behavior. The four path variables above are the
+do not automatically gain behavior. The eight path variables above are the
 package installer's recognized layout controls. Other variables can be referenced by
 custom templates without becoming built-in settings.
 
@@ -179,9 +183,12 @@ For example, select a deployment root for one invocation:
 DEPLOY_ROOT=/studio/apps/dev distman install numpy --dryrun
 ```
 
-`DISTMAN_SHARED_LIB_PATH` selects platform-independent wheels; runtime-specific
-wheels use `DISTMAN_RUNTIME_LIB_PATH`. The names describe their default layout.
-You can configure both to share a root for a single runtime, as shown below.
+Distman classifies wheel tags along independent platform and Python dimensions.
+Universal wheels use `DISTMAN_SHARED_LIB_PATH`; Python-specific portable wheels use
+`DISTMAN_PYTHON_LIB_PATH`; platform/architecture wheels with a stable Python ABI use
+`DISTMAN_PLATFORM_LIB_PATH`; exact ABI wheels use `DISTMAN_RUNTIME_LIB_PATH`.
+The corresponding bin variables follow the same scope. You can configure all four
+scopes to share a root for a single runtime, as shown below.
 
 The default shared path is resolved by envstack, so runtime environments can reuse
 it directly without a second library-root variable:
@@ -202,8 +209,12 @@ Default path templates are:
 all:
   TOOLS_ROOT: ${TOOLS_ROOT:-${DEPLOY_ROOT}/tools}
   DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
+  DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/python{python_version}/lib/python'
+  DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/lib/python'
   DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
   DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+  DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/python{python_version}/bin'
+  DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/bin'
   DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
 ```
 
@@ -211,12 +222,31 @@ These stable containers let an activated environment expose new packages without
 changing its search paths. Standard wheel installs therefore need no package-specific
 envstack file merely to update `PYTHONPATH` or `PATH`.
 
-An advanced package/version-isolated policy can encode isolation directly in the
-runtime templates:
+The default classification is:
+
+| Wheel tag shape | Scope | Example destination |
+|---|---|---|
+| `py3-none-any` | shared | `tools/lib/python` |
+| `cp311-none-any` | Python | `tools/python3.11/lib/python` |
+| `cp310-abi3-win_amd64` | platform | `tools/windows/x86_64/lib/python` |
+| `cp311-cp311-win_amd64` | runtime | `tools/windows/x86_64/python3.11/lib/python` |
+
+`abi3` still has a minimum CPython version encoded by its interpreter tag, and
+`Requires-Python` can narrow compatibility further. Distman records and validates the
+selected runtime labels even when they share one physical platform container.
+
+An advanced package/version-isolated policy can encode isolation directly in every
+scope template:
 
 ```yaml
 all:
+  DISTMAN_SHARED_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/lib/python'
+  DISTMAN_PYTHON_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/lib/python'
+  DISTMAN_PLATFORM_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/lib/python'
   DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/lib/python'
+  DISTMAN_SHARED_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/bin'
+  DISTMAN_PYTHON_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/python{python_version}/bin'
+  DISTMAN_PLATFORM_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/bin'
   DISTMAN_RUNTIME_BIN_PATH: '{TOOLS_ROOT}/{package}/{version}/{platform}/{arch}/python{python_version}/bin'
 ```
 
@@ -245,21 +275,27 @@ Unresolved tokens cause installation to fail.
 Use `${VARIABLE}` for envstack variable expansion in environment values and
 `{token}` for [pathbase](https://rsgalloway.github.io/pathbase/) formatting in the `DISTMAN_*_PATH` templates.
 
-Pure wheels share an import root; binary wheels share the selected runtime's
-library and bin containers. Paths must be absolute. Each wheel-owned package,
+Wheels share the least-specific compatible import and command containers selected
+from their tags; exact ABI wheels use the complete runtime path. Paths must be absolute. Each wheel-owned package,
 module, metadata directory, data target, and command is published independently.
 Distinct containers must not nest inside managed targets, and packages sharing a
 container must remain compatible with that environment.
 
 Add the selected library roots to `PYTHONPATH` and bin directories to `PATH`.
 POSIX launchers use `python3` from PATH; Windows launchers use `python.exe`.
-Installation policy loading does not activate the parent shell. A shared runtime
-stack can use:
+Installation policy loading does not activate the parent shell. An envstack 1.1.0
+runtime stack can resolve and add every scope from most specific to least specific:
 
 ```yaml
 all:
-  PYTHONPATH: ${DISTMAN_SHARED_LIB_PATH}:${PYTHONPATH}
-  PATH: ${DISTMAN_SHARED_BIN_PATH}:${PATH}
+  DISTMAN_PYTHON_LIB_PATH: ${TOOLS_ROOT}/python${ENVSTACK_PYVERSION}/lib/python
+  DISTMAN_PLATFORM_LIB_PATH: ${TOOLS_ROOT}/${ENVSTACK_PLATFORM}/${ENVSTACK_ARCH}/lib/python
+  DISTMAN_RUNTIME_LIB_PATH: ${TOOLS_ROOT}/${ENVSTACK_PLATFORM}/${ENVSTACK_ARCH}/python${ENVSTACK_PYVERSION}/lib/python
+  DISTMAN_PYTHON_BIN_PATH: ${TOOLS_ROOT}/python${ENVSTACK_PYVERSION}/bin
+  DISTMAN_PLATFORM_BIN_PATH: ${TOOLS_ROOT}/${ENVSTACK_PLATFORM}/${ENVSTACK_ARCH}/bin
+  DISTMAN_RUNTIME_BIN_PATH: ${TOOLS_ROOT}/${ENVSTACK_PLATFORM}/${ENVSTACK_ARCH}/python${ENVSTACK_PYVERSION}/bin
+  PYTHONPATH: ${DISTMAN_RUNTIME_LIB_PATH}:${DISTMAN_PLATFORM_LIB_PATH}:${DISTMAN_PYTHON_LIB_PATH}:${DISTMAN_SHARED_LIB_PATH}:${PYTHONPATH}
+  PATH: ${DISTMAN_RUNTIME_BIN_PATH}:${DISTMAN_PLATFORM_BIN_PATH}:${DISTMAN_PYTHON_BIN_PATH}:${DISTMAN_SHARED_BIN_PATH}:${PATH}
 ```
 
 Generated console/GUI entrypoints and wheel-provided scripts use the bin templates.
@@ -273,8 +309,8 @@ command independently beneath the container. For example:
 
 ```text
 tools/lib/python/
-    numpy -> versions/numpy.0
-    numpy-2.2.6.dist-info -> versions/numpy-2.2.6.dist-info.0
+    packaging -> versions/packaging.0
+    packaging-24.2.dist-info -> versions/packaging-24.2.dist-info.0
 tools/bin/
     f2py -> versions/f2py.0
 ```
@@ -337,14 +373,18 @@ needs write access to the destination.
 
 ### One flat root for one runtime
 
-Put both pure and binary packages into `/etc/tools/lib/python`:
+Put every wheel compatibility scope into `/etc/tools/lib/python`:
 
 ```yaml
 all:
   TOOLS_ROOT: /etc/tools
   DISTMAN_SHARED_LIB_PATH: ${TOOLS_ROOT}/lib/python
-  DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/lib/python'
+  DISTMAN_PYTHON_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
+  DISTMAN_PLATFORM_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
+  DISTMAN_RUNTIME_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
   DISTMAN_SHARED_BIN_PATH: ${TOOLS_ROOT}/bin
+  DISTMAN_PYTHON_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
+  DISTMAN_PLATFORM_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
   DISTMAN_RUNTIME_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
 ```
 
@@ -363,15 +403,18 @@ roll back as a unit.
 
 ### One flat root per runtime
 
-For several runtimes, give each its own root containing both pure and binary
-packages:
+For several runtimes, give each its own root containing every wheel scope:
 
 ```yaml
 all:
   TOOLS_ROOT: /studio/tools
   DISTMAN_SHARED_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
-  DISTMAN_RUNTIME_LIB_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/lib/python'
+  DISTMAN_PYTHON_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
+  DISTMAN_PLATFORM_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
+  DISTMAN_RUNTIME_LIB_PATH: ${DISTMAN_SHARED_LIB_PATH}
   DISTMAN_SHARED_BIN_PATH: '{TOOLS_ROOT}/{platform}/{arch}/python{python_version}/bin'
+  DISTMAN_PYTHON_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
+  DISTMAN_PLATFORM_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
   DISTMAN_RUNTIME_BIN_PATH: ${DISTMAN_SHARED_BIN_PATH}
 ```
 

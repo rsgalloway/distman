@@ -125,11 +125,12 @@ composing it at runtime.
 
 ## Environment-scoped runtime policy
 
-Runtime-specific wheels use `DISTMAN_RUNTIME_LIB_PATH` as their publication
-container and decompose into the same independent target model as shared pure-Python
-wheels. Scripts use `DISTMAN_RUNTIME_BIN_PATH`. Custom policies can include
-`{package}` and `{version}` directly in both runtime templates when side-by-side
-isolation is required.
+Wheel tags select shared, Python-specific, platform/architecture-stable, or exact
+runtime publication containers. The four library scopes use `DISTMAN_SHARED_LIB_PATH`,
+`DISTMAN_PYTHON_LIB_PATH`, `DISTMAN_PLATFORM_LIB_PATH`, and
+`DISTMAN_RUNTIME_LIB_PATH`; scripts use the corresponding bin scope. All decompose
+into the same independent target model. Custom policies can include `{package}` and
+`{version}` directly in any template when side-by-side isolation is required.
 
 Distman consumes active envstack policy but does not activate shells or edit
 user-authored environment files. Separate environments are the normal compatibility
