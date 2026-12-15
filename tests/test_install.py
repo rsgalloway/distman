@@ -38,6 +38,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -45,6 +46,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 import pytest
+from packaging.tags import sys_tags
 
 pytest.importorskip("installer")
 if importlib.util.find_spec("pathbase") is None:
@@ -314,6 +316,64 @@ def test_split_distributions_compose_regular_package_target(
     assert package.is_symlink()
     assert not (package / "addon.py").exists()
     assert (package / "essential.py").exists()
+
+
+def test_split_regular_package_uses_common_narrow_scope(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compose stable-ABI and exact-ABI contributors in the runtime container."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    wheel(
+        wheels,
+        "suite-essentials",
+        tag="cp38-abi3-win_amd64",
+        files={
+            "Suite/__init__.py": b"",
+            "Suite/essential.py": b"VALUE = 1\n",
+        },
+    )
+    wheel(
+        wheels,
+        "suite-addons",
+        tag="cp311-cp311-win_amd64",
+        files={"Suite/extension.pyd": b"extension"},
+        requires=["suite-essentials"],
+    )
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "suite-addons", *target) == 0
+    runtime = root / "tools/windows/x86_64/python3.11/lib/python"
+    platform = root / "tools/windows/x86_64/lib/python"
+    assert (runtime / "Suite/__init__.py").exists()
+    assert (runtime / "Suite/extension.pyd").exists()
+    assert not (platform / "Suite").exists()
+    records = read_state(runtime)["artifacts"]
+    assert records["suite-essentials"]["scope"] == "runtime"
+    assert records["suite-addons"]["scope"] == "runtime"
+
+
+def test_scope_changing_upgrade_retires_shadowing_runtime_target(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remove an older runtime wheel when its replacement moves to shared scope."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    target = ("--platform", "linux", "--arch", "x86_64", "--python", "3.11")
+    wheel(wheels, "demo", "1.0", tag="cp311-cp311-manylinux_2_17_x86_64")
+    assert invoke(wheels, "demo==1.0", *target) == 0
+    runtime = root / "tools/linux/x86_64/python3.11/lib/python"
+    assert (runtime / "demo").exists()
+
+    wheel(wheels, "demo", "2.0")
+    assert invoke(wheels, "demo==2.0", *target) == 0
+    shared = root / "tools/lib/python"
+    assert not os.path.lexists(runtime / "demo")
+    assert not os.path.lexists(runtime / "demo-1.0.dist-info")
+    assert (shared / "demo/__init__.py").read_text() == "VERSION = '2.0'\n"
+    assert read_state(shared)["artifacts"]["demo"]["version"] == "2.0"
 
 
 def test_matrix_deduplicates_pure_wheels(installation: Tuple[Path, Path]) -> None:
@@ -698,12 +758,6 @@ def test_activation_failure_restores_prior_links(
     assert (destinations[0] / "payload").read_bytes() == b"original\r\n"
 
 
-def test_unsupported_env_has_clear_error(capsys: pytest.CaptureFixture) -> None:
-    """Explain the deferred environment-selection integration without a traceback."""
-    assert cli.main(["install", "--env", "myapp"]) == 1
-    assert "deferred" in capsys.readouterr().out
-
-
 def test_project_build_delegated_to_pip(installation: Tuple[Path, Path], tmp_path: Path) -> None:
     """Use a PEP 517 backend for the explicit project option."""
     root, wheels = installation
@@ -1067,6 +1121,76 @@ def test_entry_point_is_installed(installation: Tuple[Path, Path]) -> None:
     )
     assert process.returncode == 0, process.stderr
     assert process.stdout.strip() == "entrypoint works"
+
+
+def test_default_envstack_activates_native_import_and_executable(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expose a native package and its command through the default envstack example.
+
+    :param installation: Isolated deployment root and offline wheelhouse.
+    :param monkeypatch: Fixture selecting the environment-scoped default layout.
+    :return: None.
+    """
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    tag = str(next(sys_tags()))
+    wheel(
+        wheels,
+        name="shiboken6",
+        version="6.12.1",
+        tag=tag,
+        files={"shiboken6/__init__.py": b"VERSION = '6.12.1'\n"},
+    )
+    wheel(
+        wheels,
+        name="PySide6",
+        version="6.12.1",
+        tag=tag,
+        requires=["shiboken6==6.12.1"],
+        files={
+            "PySide6/__init__.py": (
+                b"import os, sys\n"
+                b"VERSION = '6.12.1'\n"
+                b"def main(): print(VERSION)\n"
+                b"if sys.platform == 'win32':\n"
+                b"    sibling = os.path.join(os.path.dirname(os.path.dirname("
+                b"os.path.realpath(__file__))), 'shiboken6')\n"
+                b"    if not os.path.isdir(sibling): raise ImportError(sibling)\n"
+            ),
+            "PySide6-6.12.1.dist-info/entry_points.txt": (
+                b"[console_scripts]\npyside6-designer = PySide6:main\n"
+            ),
+        },
+    )
+    assert invoke(wheels, "PySide6") == 0
+
+    envstack = shutil.which("envstack")
+    assert envstack is not None
+    example = Path(__file__).parents[1] / "examples" / "default"
+    script = (
+        "import PySide6, shutil, subprocess; "
+        "command = shutil.which('pyside6-designer'); "
+        "assert command, 'pyside6-designer is absent from PATH'; "
+        "result = subprocess.run([command], capture_output=True, text=True); "
+        "assert result.returncode == 0, result.stderr; "
+        "assert result.stdout.strip() == '6.12.1'"
+    )
+    environment = dict(
+        os.environ,
+        ENVPATH=str(example),
+        ROOT=str(root.parent),
+        ENV="dev",
+        DEPLOY_ROOT=str(root),
+    )
+    process = subprocess.run(
+        [envstack, "--", sys.executable, "-c", script],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert process.returncode == 0, process.stderr or process.stdout
 
 
 def test_core_help_without_optional_dependencies() -> None:

@@ -21,14 +21,11 @@ and custom package integrations remain separate future work.
 | Dry run and revision publication | Implemented with limits | No deployment writes on preview; exception rollback and persisted recovery for package publication; no global cross-root transaction |
 | Deployment list/status and metadata consolidation | In progress | New package metadata is centralized; list/status and migration of legacy dist/embedded records remain |
 | Environment-first installation | Implemented | Envstack owns activation; stable runtime library/bin paths are the packaged default; custom package/version templates remain opt-in |
-| `--env` environment installation / creation | Not planned in this slice | Active envstack policy selects the deployment; the reserved flag should be removed or reconsidered separately |
 | Recipe selection, versioned environment files, catalog fetching | Proposed | No `--recipe` implementation or validated catalog releases |
 | Archive/vendor acquisition | Proposed | Archive and vendor-specific acquisition need separate implementations |
 
-The reserved `--env` option has no implementation and is not required for the
-environment-first model. Envstack selects the environment before Distman starts.
-Environment creation, if added later, is a separate operation and must not be
-introduced by silently changing the reserved flag's meaning.
+Envstack selects the environment before Distman starts. Environment creation, if
+added later, is a separate operation rather than an install-command option.
 
 ## Validation and remaining checks
 
@@ -432,7 +429,7 @@ Use an explicit recipe mode rather than adding another meaning to bare names.
 `numpy==2.2.6` remains pip requirement syntax; `numpy@2.2.6` is a catalog selector
 only with `--recipe`. Initially require an exact catalog package version. Recipe
 mode must reject combinations with positional package/project inputs, `--project`,
-`-r`, or `--env`; its requirements come from the recipe. Missing recipes fail
+or `-r`; its requirements come from the recipe. Missing recipes fail
 clearly and never silently fall back to PyPI. Missing catalog entries never block
 direct package installs.
 
@@ -570,8 +567,6 @@ Implemented and validated in this slice:
 Remaining release validation:
 
 - Run the suite on Linux, macOS, and Windows, including paths with spaces.
-- Remove or separately redesign the unused `--env` flag; do not make it an implicit
-  activation command.
 
 See [environment-first installation](activation.md) for the policy decision and
 acceptance criteria.

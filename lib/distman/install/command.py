@@ -36,8 +36,9 @@ import os
 import shlex
 import shutil
 import tempfile
+import zipfile
 from collections import defaultdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from packaging.utils import parse_wheel_filename
@@ -68,6 +69,77 @@ _SCOPE_PATHS = {
     "platform": ("DISTMAN_PLATFORM_LIB_PATH", "DISTMAN_PLATFORM_BIN_PATH"),
     "runtime": ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"),
 }
+_SCOPE_DIMENSIONS = {
+    "shared": frozenset(),
+    "python": frozenset({"python"}),
+    "platform": frozenset({"platform"}),
+    "runtime": frozenset({"python", "platform"}),
+}
+_SCOPE_PRECEDENCE = {"runtime": 0, "platform": 1, "python": 2, "shared": 3}
+
+
+def _wheel_package_members(path: Path) -> Tuple[set, set]:
+    """Return contributed top-level directories and regular-package markers.
+
+    Wheel payloads may place importable files at the archive root or under the
+    purelib and platlib data schemes. Only a directory containing an initializer
+    in at least one contributing wheel requires composition into one physical
+    target; namespace packages can span import roots safely.
+
+    :param path: Wheel archive to inspect.
+    :return: Contributed top-level directories and directories with an initializer.
+    """
+    contributed = set()
+    regular = set()
+    with zipfile.ZipFile(path) as archive:
+        for name in archive.namelist():
+            parts = PurePosixPath(name).parts
+            if (
+                len(parts) >= 3
+                and parts[0].endswith(".data")
+                and parts[1]
+                in (
+                    "purelib",
+                    "platlib",
+                )
+            ):
+                parts = parts[2:]
+            if len(parts) < 2 or parts[0].endswith((".dist-info", ".data")):
+                continue
+            contributed.add(parts[0])
+            if len(parts) == 2 and parts[1] == "__init__.py":
+                regular.add(parts[0])
+    return contributed, regular
+
+
+def _effective_scopes(artifacts: Sequence) -> Dict[Path, str]:
+    """Narrow split regular-package contributors to one compatible scope.
+
+    :param artifacts: Resolved wheels for one target runtime.
+    :return: Wheel paths mapped to their effective publication scopes.
+    """
+    dimensions = [_SCOPE_DIMENSIONS[artifact.scope] for artifact in artifacts]
+    contributors = defaultdict(set)
+    regular = set()
+    for number, artifact in enumerate(artifacts):
+        packages, initialized = _wheel_package_members(artifact.path)
+        regular.update(initialized)
+        for package in packages:
+            contributors[package].add(number)
+
+    changed = True
+    while changed:
+        changed = False
+        for package in regular:
+            members = contributors[package]
+            combined = frozenset().union(*(dimensions[number] for number in members))
+            for number in members:
+                if dimensions[number] != combined:
+                    dimensions[number] = combined
+                    changed = True
+
+    names = {value: key for key, value in _SCOPE_DIMENSIONS.items()}
+    return {artifact.path: names[dimensions[number]] for number, artifact in enumerate(artifacts)}
 
 
 def collect(
@@ -105,18 +177,21 @@ def collect(
     _, installed_artifacts = _active_targets(Store(policy.deploy_root))
     payloads = {}
     for number, target in enumerate(targets):
-        for artifact in acquire(
+        artifacts = acquire(
             args,
             target,
             temporary / f"download-{number}",
             project,
             phase,
-        ):
+        )
+        effective_scopes = _effective_scopes(artifacts)
+        for artifact in artifacts:
             if phase:
                 phase(f"Staging {artifact.name} {artifact.version}")
+            effective_scope = effective_scopes[artifact.path]
             provenance = Selection(
                 **artifact.provenance,
-                scope=artifact.scope,
+                scope=effective_scope,
                 targets=[target.label],
                 compatibility={target.label: target.compatibility_python},
                 acquisition="pip resolution report",
@@ -132,7 +207,7 @@ def collect(
                 continue
             # pip may combine config files, environment and requirement-file indexes.
             # Do not invent an index of origin or persist credentials from these.
-            library_key, scripts_key = _SCOPE_PATHS[artifact.scope]
+            library_key, scripts_key = _SCOPE_PATHS[effective_scope]
             import_root = policy.path(library_key, artifact, target)
             destination = import_root
             if ".." in destination.parts:
@@ -452,6 +527,66 @@ def _merge_target(source: Path, staged: Path, destination: Path, owner: str) -> 
         shutil.copy2(source_path, target)
 
 
+def _retire_scope_overlaps(
+    owner: str,
+    record: InstalledArtifact,
+    proposed: Dict[str, InstalledArtifact],
+    candidates: dict,
+    updated: set,
+) -> None:
+    """Retire older scope records for the runtimes replaced by a new selection.
+
+    Records in a deliberately package/version-isolated layout keep the same scope
+    and are left alone. When a distribution changes scope, an older higher-priority
+    container cannot remain active for the replaced runtime because it would shadow
+    the new wheel.
+
+    :param owner: Ownership key for the new selection.
+    :param record: Proposed new artifact record.
+    :param proposed: Mutable complete artifact selection.
+    :param candidates: Publication targets requiring replanning.
+    :param updated: Ownership keys whose target state changed.
+    :return: None.
+    :raises InstallError: If an older higher-priority container also serves runtimes
+        that the current installation did not replace.
+    """
+    selected = set(record["targets"])
+    for previous_owner, previous in list(proposed.items()):
+        if (
+            previous_owner == owner
+            or previous["name"] != record["name"]
+            or previous.get("component") != record["component"]
+            or previous.get("scope") == record["scope"]
+        ):
+            continue
+        overlap = selected & set(previous.get("targets", []))
+        if not overlap:
+            continue
+        remaining = set(previous["targets"]) - overlap
+        if remaining and _SCOPE_PRECEDENCE[previous["scope"]] < _SCOPE_PRECEDENCE[record["scope"]]:
+            labels = ", ".join(sorted(remaining))
+            raise InstallError(
+                f"{record['name']} cannot move from {previous['scope']} to "
+                f"{record['scope']} for only part of shared container "
+                f"{previous['library_boundary']}; also select {labels} or use separate "
+                "environment paths"
+            )
+        for destination in previous.get("managed_targets", []):
+            candidates[Path(destination)]
+        updated.add(previous_owner)
+        if remaining:
+            retained = previous.copy()
+            retained["targets"] = sorted(remaining)
+            retained["compatibility"] = {
+                label: version
+                for label, version in previous["compatibility"].items()
+                if label in remaining
+            }
+            proposed[previous_owner] = retained
+        else:
+            proposed.pop(previous_owner)
+
+
 def plan(
     groups: Groups, force: bool, deploy_root: Path, temporary: Path
 ) -> Tuple[List[TargetPublication], List[InstalledArtifact]]:
@@ -512,6 +647,13 @@ def plan(
             if old:
                 record["targets"] = sorted(set(old["targets"] + record["targets"]))
                 record["compatibility"] = {**old["compatibility"], **record["compatibility"]}
+            _retire_scope_overlaps(
+                owner,
+                record,
+                proposed_artifacts,
+                candidates,
+                updated_owners,
+            )
             targets = list(_target_sources(contents, boundary))
             managed = [str(destination) for _, destination in targets]
             record["managed_targets"] = managed
@@ -549,7 +691,7 @@ def plan(
         current = existing.get("state", {}).get("artifacts", {}) if existing else {}
         incoming = {owner: record for owner, _, record in additions}
         retained = {
-            owner: record
+            owner: (proposed_artifacts[owner] if owner in updated_owners else record)
             for owner, record in current.items()
             if owner not in updated_owners
             or str(destination) in proposed_artifacts.get(owner, {}).get("managed_targets", [])
@@ -559,6 +701,10 @@ def plan(
             publications[destination] = TargetPublication(destination, delete=True)
             continue
         state = {"artifacts": retained}
+        if not additions and set(current) == set(retained):
+            if existing.get("state") != state:
+                publications[destination] = TargetPublication(destination, state=state)
+            continue
         if len(retained) == 1 and len(additions) == 1:
             source = additions[0][1]
         else:

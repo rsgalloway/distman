@@ -87,7 +87,7 @@ and macOS 11.
 Dependencies require compatible prebuilt wheels. Local projects build on the
 host; native cross-compilation is not provided. Foreign dependency-marker and
 extras resolution is limited, so use tested pinned requirements for complex
-cross-platform installs. `--env` selection is not yet supported.
+cross-platform installs.
 
 ## Zero-configuration layout
 
