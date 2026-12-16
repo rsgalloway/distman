@@ -34,6 +34,7 @@
 import argparse
 import copy
 import csv
+import errno
 import os
 import re
 import shutil
@@ -44,10 +45,10 @@ from typing import Dict, Iterable, List, Optional, Set, Tuple
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 
-from distman import util
+from distman import config, util
 from distman.deployment import TargetPublication, publish_targets
 from distman.install import InstallError
-from distman.install.command import _active_targets
+from distman.install.command import _active_targets, _owned_target_files
 from distman.install.models import InstalledArtifact
 from distman.install.ownership import check_script_pairs, target_requirements, validate_files
 from distman.install.targets import Target
@@ -258,6 +259,11 @@ def _selection_updates(
                     )
                 }
                 retained["managed_targets"] = [str(target) for target in sorted(retained_targets)]
+                if "target_files" in retained:
+                    retained["target_files"] = {
+                        str(target): retained["target_files"][str(target)]
+                        for target in sorted(retained_targets)
+                    }
                 scripts_root = Path(record["scripts_path"])
                 retained["files"] = {
                     name: digest
@@ -321,6 +327,9 @@ def _rewrite_launcher_record(
     if name not in record["files"]:
         raise InstallError(f"Wheel RECORD is absent from ownership metadata: {destination}")
     record["files"][name] = inventory(staged)["RECORD"]
+    target_files = record.get("target_files", {}).get(str(destination))
+    if target_files is not None:
+        target_files["RECORD"] = inventory(staged)["RECORD"]
 
 
 def _plan_targets(
@@ -376,13 +385,29 @@ def _plan_targets(
         if not removed and not record_updates:
             publications.append(TargetPublication(destination, state={"artifacts": retained}))
             continue
+        protected = {
+            name
+            for record in retained.values()
+            for name in _owned_target_files(record, destination)
+        }
+        removable = {
+            name
+            for record in removed
+            for name in _owned_target_files(record, destination)
+            if name not in protected
+        }
+        if not removable and not record_updates:
+            publications.append(TargetPublication(destination, state={"artifacts": retained}))
+            continue
         if not destination.is_dir():
             raise InstallError(f"Cannot revise non-directory target: {destination}")
         staged = temporary / f"target-{number}"
         shutil.copytree(destination, staged, ignore=shutil.ignore_patterns("__pycache__"))
         for record in removed:
-            for name in record["files"]:
-                path = staged / name
+            for name in _owned_target_files(record, destination):
+                if name in protected:
+                    continue
+                path = staged if name == "." else staged / name
                 if path.is_file():
                     path.unlink()
         for record, removed_launchers in record_updates:
@@ -489,6 +514,52 @@ def _delete_history(payloads: Iterable[Path]) -> int:
     return removed
 
 
+def _obsolete_support_links(
+    installed: Iterable[InstalledArtifact], retained: Iterable[InstalledArtifact]
+) -> Dict[Path, str]:
+    """Return native-library structural links no retained artifact requires.
+
+    :param installed: Artifact records active before removal.
+    :param retained: Artifact records remaining after removal.
+    :return: Obsolete support paths mapped to their relative targets.
+    """
+    active = {
+        Path(path): target
+        for record in installed
+        for path, target in record.get("support_links", {}).items()
+    }
+    remaining = {Path(path) for record in retained for path in record.get("support_links", {})}
+    return {path: target for path, target in active.items() if path not in remaining}
+
+
+def _delete_support_links(links: Dict[Path, str]) -> int:
+    """Delete obsolete native-library bridges and empty former containers.
+
+    :param links: Validated support paths mapped to their relative targets.
+    :return: Number of structural links removed.
+    :raises InstallError: If a support path changed after validation.
+    :raises OSError: If an owned support link cannot be removed.
+    """
+    removed = 0
+    for path, target in sorted(links.items()):
+        if not path.is_symlink() or Path(os.readlink(path)) != Path(target):
+            raise InstallError(f"Native-library support link changed before deletion: {path}")
+        path.unlink()
+        sync_directory(path.parent)
+        removed += 1
+
+        container = path.parent / target
+        for candidate in (container / config.DIR_VERSIONS, container):
+            if candidate.is_symlink() or not candidate.is_dir():
+                continue
+            try:
+                candidate.rmdir()
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.ENOTEMPTY, errno.EEXIST):
+                    raise
+    return removed
+
+
 def uninstall(args: argparse.Namespace) -> int:
     """Remove selected package targets through centralized deployment metadata.
 
@@ -536,8 +607,16 @@ def uninstall(args: argparse.Namespace) -> int:
             if publications:
                 publish_targets(publications, policy.deploy_root)
             deleted = _delete_history(payloads) if args.delete else 0
+            obsolete_links = (
+                _obsolete_support_links(artifacts.values(), proposed.values())
+                if args.delete
+                else {}
+            )
+            deleted_links = _delete_support_links(obsolete_links) if obsolete_links else 0
             message = f"Uninstalled: {len(publications)} target(s)"
             if args.delete:
                 message += f"; deleted {deleted} retained payload(s)"
+                if deleted_links:
+                    message += f" and {deleted_links} support link(s)"
             log.info(message)
     return 0

@@ -19,7 +19,7 @@ and remaining architectural constraints.
 | `install/ownership.py` | Package compatibility and dependency validation | Central records are primary; legacy embedded receipt reads remain transitional |
 | `inventory.py`, `locking.py` | Generic SHA-256 inventory and writer coordination | No package acquisition dependencies; deployment-root locks with transitional target locks |
 | `install/uninstall.py` | Package removal from central deployment state | Per-target unlink, partial binary revision, dependency checks, retained history, and `--delete` |
-| `install/command.py` | Orchestrates acquisition and publication | Decomposes shared wheels into independent targets and keeps binary roots package-exclusive |
+| `install/command.py` | Orchestrates acquisition and publication | Decomposes wheel contents into independently versioned targets in configured containers |
 | Former `install/cli.py` | Separate installer parser and error reporting | Removed; options and error handling now live in `cli.py` |
 | `pipeline.py`, `transform.py` | Transform specification, callable imports, shell execution | Preserved callable paths and behavior |
 | `cache.py` | Cache CLI, mirroring, epoch/TTL checks, pruning | Preserved APIs and cache-specific filesystem operations |
@@ -93,7 +93,10 @@ A receipt records the runtimes selected for each package. Dependency validation
 starts with those runtimes and follows reachable shared dependencies; it does not
 assign every retained pure-Python application to every newly requested platform.
 Installed dependencies in separate configured package roots participate in checks
-and locking without being copied or republished.
+and locking without being copied or republished. Split wheel distributions such as
+PySide6 may contribute files to one regular package directory. The planner composes
+only that logical target in private staging, accepts identical overlaps, and records
+per-distribution file ownership so upgrade and uninstall preserve retained contributors.
 
 Shared generated entrypoints become independent command targets, with POSIX and
 Windows variants recorded under one package component. Staging regenerates variants
@@ -113,9 +116,28 @@ model. `dist` reads repository-owned filesystem targets, Git state, and transfor
 `install` resolves Python distributions, dependency metadata, runtime compatibility,
 and generated entrypoints. Both should converge on shared locking, target publication,
 content matching, centralized metadata, recovery, and logging rather than developing
-separate filesystem semantics. A package-provided `.env` file remains ordinary content:
-a future recipe or wheel integration may select and publish it, while envstack remains
-responsible for composing it at runtime.
+separate filesystem semantics. Envstack selects and activates the environment before
+Distman runs. Ordinary wheels use stable environment library/bin containers and do
+not require generated package env files. A package-provided `.env` file remains
+ordinary content for a future custom integration; envstack remains responsible for
+composing it at runtime.
+
+
+## Environment-scoped runtime policy
+
+Wheel tags select shared, Python-specific, platform/architecture-stable, or exact
+runtime publication containers. The four library scopes use `DISTMAN_SHARED_LIB_PATH`,
+`DISTMAN_PYTHON_LIB_PATH`, `DISTMAN_PLATFORM_LIB_PATH`, and
+`DISTMAN_RUNTIME_LIB_PATH`; scripts use the corresponding bin scope. All decompose
+into the same independent target model. Custom policies can include `{package}` and
+`{version}` directly in any template when side-by-side isolation is required.
+
+Distman consumes active envstack policy but does not activate shells or edit
+user-authored environment files. Separate environments are the normal compatibility
+boundary and can select different package versions. Snapshot restoration must rebuild
+and validate the complete recorded dependency/runtime state before publishing any
+historical selection. See the [environment-first plan](activation.md) and
+[deployment restoration plan](restore.md).
 
 ## Refactoring direction (proposed)
 

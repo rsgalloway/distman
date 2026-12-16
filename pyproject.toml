@@ -30,7 +30,7 @@ dependencies = [
   "pip>=23",
   "packaging>=24",
   "installer>=0.7,<0.8",
-  "envstack>=1.0.5,<2",
+  "envstack>=1.1.0,<2",
   "pathbase>=0.2,<0.3",
   "tomli>=2; python_version < '3.11'",
 ]

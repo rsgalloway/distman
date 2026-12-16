@@ -63,7 +63,7 @@ class Provenance(TypedDict):
 class Selection(Provenance):
     """Provenance plus the runtimes sharing an artifact's installed payload.
 
-    :ivar pure: Whether the wheel has only platform/ABI-independent tags.
+    :ivar scope: Compatibility path scope: shared, python, platform, or runtime.
     :ivar targets: Runtime labels sharing this selection.
     :ivar compatibility: Full Python compatibility version for each runtime label.
     :ivar acquisition: Description of the packaging-tool resolution source.
@@ -72,9 +72,10 @@ class Selection(Provenance):
     :ivar scripts_path: Final executable directory for this artifact.
     :ivar component: Library payload or separately published scripts payload.
     :ivar separate_scripts: Whether scripts have their own publication boundary.
+    :ivar support_links: Stable revision-namespace links required by native payloads.
     """
 
-    pure: bool
+    scope: str
     targets: List[str]
     compatibility: Dict[str, str]
     acquisition: str
@@ -83,15 +84,18 @@ class Selection(Provenance):
     scripts_path: str
     component: str
     separate_scripts: bool
+    support_links: Dict[str, str]
 
 
 class InstalledArtifact(Selection):
     """A selected artifact and its complete inventory within a target boundary.
 
     :ivar files: Owned relative paths mapped to installed checksums and permission modes.
+    :ivar target_files: Per-target relative paths owned within composed publications.
     """
 
     files: Dict[str, FileDigest]
+    target_files: Dict[str, Dict[str, FileDigest]]
 
 
 class InstallState(TypedDict):

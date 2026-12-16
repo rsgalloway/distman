@@ -94,6 +94,13 @@ def test_install_quiet_mode_disables_terminal_status() -> None:
         assert args.quiet is True
 
 
+def test_install_has_no_environment_selection_option() -> None:
+    """Require envstack to select the environment before installation."""
+    with pytest.raises(SystemExit) as raised:
+        cli.build_parser().parse_args(["install", "sample", "--env", "dev"])
+    assert raised.value.code == 2
+
+
 def test_shared_deployment_policy_defaults_and_override(tmp_path: Path) -> None:
     """Resolve config and command policy from one packaged or user-authored environment.
 

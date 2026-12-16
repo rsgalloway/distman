@@ -375,7 +375,6 @@ def _add_install_options(parser: argparse.ArgumentParser) -> None:
         "-r", "--requirement", action="append", default=[], help="pip requirements file"
     )
     parser.add_argument("--project", help="explicit alias for a local project path")
-    parser.add_argument("--env", help="reserved for future envstack package selection")
     parser.add_argument("--platform", help="comma-separated linux, windows, darwin (or all)")
     parser.add_argument("--arch", help="x86_64 or arm64 (macOS)")
     parser.add_argument("--python", help="comma-separated CPython major.minor versions")
@@ -463,10 +462,6 @@ def _run_install(args: argparse.Namespace) -> int:
     from distman.install import InstallError
 
     try:
-        if args.env:
-            raise InstallError(
-                "--env installation is deferred; use PyPI requirements, -r, or --project"
-            )
         if not (args.packages or args.requirement or args.project):
             raise InstallError("Provide a PyPI requirement, -r, or --project")
         from distman.install.command import install
