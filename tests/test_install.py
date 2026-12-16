@@ -376,6 +376,127 @@ def test_scope_changing_upgrade_retires_shadowing_runtime_target(
     assert read_state(shared)["artifacts"]["demo"]["version"] == "2.0"
 
 
+def test_nested_regular_package_uses_common_narrow_scope(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compose contributors below a namespace directory in one runtime container."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    wheel(
+        wheels,
+        "suite-essentials",
+        tag="cp38-abi3-win_amd64",
+        files={"ns/Suite/__init__.py": b"", "ns/Suite/essential.py": b"VALUE = 1\n"},
+    )
+    wheel(
+        wheels,
+        "suite-addons",
+        tag="cp311-cp311-win_amd64",
+        files={"ns/Suite/extension.pyd": b"extension"},
+        requires=["suite-essentials"],
+    )
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "suite-addons", *target) == 0
+    runtime = root / "tools/windows/x86_64/python3.11/lib/python"
+    assert (runtime / "ns/Suite/__init__.py").exists()
+    assert (runtime / "ns/Suite/extension.pyd").exists()
+    assert not (root / "tools/windows/x86_64/lib/python/ns").exists()
+
+
+def test_reinstall_initializer_keeps_retained_contributor_scope(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a reinstalled initializer beside a retained exact-ABI add-on."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+    wheel(
+        wheels,
+        "suite-essentials",
+        "1.0",
+        tag="cp311-cp311-win_amd64",
+        files={"Suite/__init__.py": b"VERSION = '1.0'\n"},
+    )
+    wheel(
+        wheels,
+        "suite-addons",
+        tag="cp311-cp311-win_amd64",
+        files={"Suite/extension.pyd": b"extension"},
+        requires=["suite-essentials"],
+    )
+    assert invoke(wheels, "suite-addons", *target) == 0
+
+    wheel(
+        wheels,
+        "suite-essentials",
+        "2.0",
+        tag="cp38-abi3-win_amd64",
+        files={"Suite/__init__.py": b"VERSION = '2.0'\n"},
+    )
+    assert invoke(wheels, "suite-essentials==2.0", *target) == 0
+    runtime = root / "tools/windows/x86_64/python3.11/lib/python"
+    assert (runtime / "Suite/__init__.py").read_text() == "VERSION = '2.0'\n"
+    assert (runtime / "Suite/extension.pyd").exists()
+    assert not (root / "tools/windows/x86_64/lib/python/Suite").exists()
+
+
+def test_cross_scope_windows_dependency_sibling_bridge(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Link a platform-scoped dependency beside an exact-runtime package revision."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    wheel(
+        wheels,
+        "shiboken6",
+        tag="cp38-abi3-win_amd64",
+        files={"shiboken6/__init__.py": b"", "shiboken6/shiboken6.dll": b"binding"},
+    )
+    wheel(
+        wheels,
+        "pyside6",
+        tag="cp311-cp311-win_amd64",
+        files={"PySide6/__init__.py": b"", "PySide6/QtCore.pyd": b"extension"},
+        requires=["shiboken6"],
+    )
+    target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
+
+    assert invoke(wheels, "pyside6", *target) == 0
+    platform_library = root / "tools/windows/x86_64/lib/python"
+    runtime_library = root / "tools/windows/x86_64/python3.11/lib/python"
+    sibling = (runtime_library / "PySide6").resolve().parent / "shiboken6"
+    assert sibling.is_symlink()
+    assert sibling.resolve() == (platform_library / "shiboken6").resolve()
+    assert invoke(wheels, "pyside6", *target) == 0
+
+
+def test_scope_changing_upgrade_retires_obsolete_scripts(
+    installation: Tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Remove old runtime entry points when a shared replacement has none."""
+    root, wheels = installation
+    for key in ("DISTMAN_RUNTIME_LIB_PATH", "DISTMAN_RUNTIME_BIN_PATH"):
+        monkeypatch.delenv(key)
+    target = ("--platform", "linux", "--arch", "x86_64", "--python", "3.11")
+    command_wheel(
+        wheels,
+        version="1.0",
+        tag="cp311-cp311-manylinux_2_17_x86_64",
+    )
+    assert invoke(wheels, "sample==1.0", *target) == 0
+
+    command_wheel(wheels, version="2.0", command=None)
+    assert invoke(wheels, "sample==2.0", *target) == 0
+    runtime = root / "tools/linux/x86_64/python3.11"
+    assert not os.path.lexists(runtime / "lib/python/sample.py")
+    assert not list((runtime / "bin").glob("sample-cli*"))
+    assert (root / "tools/lib/python/sample.py").exists()
+
+
 def test_matrix_deduplicates_pure_wheels(installation: Tuple[Path, Path]) -> None:
     """Publish a universal distribution only once across a six-runtime matrix."""
     root, wheels = installation
@@ -2059,7 +2180,9 @@ def test_windows_native_package_sibling_bridges_are_backfilled(
     )
     target = ("--platform", "windows", "--arch", "x86_64", "--python", "3.11")
     support_links = install_command._native_support_links
+    dependency_links = install_command._cross_scope_dependency_links
     monkeypatch.setattr(install_command, "_native_support_links", lambda *args: {})
+    monkeypatch.setattr(install_command, "_cross_scope_dependency_links", lambda *args: {})
 
     assert invoke(wheels, "pyside6", *target) == 0
     library = root / "tools/windows/x86_64/lib/python"
@@ -2067,6 +2190,7 @@ def test_windows_native_package_sibling_bridges_are_backfilled(
     assert not os.path.lexists(sibling)
 
     monkeypatch.setattr(install_command, "_native_support_links", support_links)
+    monkeypatch.setattr(install_command, "_cross_scope_dependency_links", dependency_links)
     assert invoke(wheels, "pyside6", *target) == 0
     assert sibling.is_symlink()
     assert sibling.resolve() == (library / "shiboken6").resolve()

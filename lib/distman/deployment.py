@@ -401,6 +401,12 @@ def _validate_publications(
         for value in publications
     ]
     destinations = [value.destination for value in values]
+    managed_targets = set(store.target_records())
+    for value in values:
+        if value.delete:
+            managed_targets.discard(value.destination)
+        else:
+            managed_targets.add(value.destination)
     support_links: Dict[Path, str] = {}
     for value in values:
         for path, target in value.support_links:
@@ -409,6 +415,7 @@ def _validate_publications(
                 raise ValueError(f"Conflicting support link targets: {path}")
             support_links[path] = target
     for path, target in support_links.items():
+        resolved_target = Path(os.path.normpath(path.parent / target))
         if (
             ".." in path.parts
             or path == store.root
@@ -420,7 +427,9 @@ def _validate_publications(
                 for destination in destinations
             )
             or path.parent.name != config.DIR_VERSIONS
-            or os.path.normpath(target) != os.path.join("..", path.name)
+            or Path(target).is_absolute()
+            or resolved_target not in managed_targets
+            or resolved_target.name != path.name
         ):
             raise ValueError(f"Reserved or invalid support link: {path}")
     for i, value in enumerate(values):

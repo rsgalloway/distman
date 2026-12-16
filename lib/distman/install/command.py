@@ -41,7 +41,8 @@ from collections import defaultdict
 from pathlib import Path, PurePosixPath
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
-from packaging.utils import parse_wheel_filename
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from distman import config, util
 from distman.deployment import TargetPublication, publish_targets
@@ -78,51 +79,82 @@ _SCOPE_DIMENSIONS = {
 _SCOPE_PRECEDENCE = {"runtime": 0, "platform": 1, "python": 2, "shared": 3}
 
 
-def _wheel_package_members(path: Path) -> Tuple[set, set]:
-    """Return contributed top-level directories and regular-package markers.
+def _package_members(paths: Sequence[str], wheel: bool = False) -> Tuple[set, set]:
+    """Return contributed package directories and regular-package markers.
 
-    Wheel payloads may place importable files at the archive root or under the
-    purelib and platlib data schemes. Only a directory containing an initializer
-    in at least one contributing wheel requires composition into one physical
-    target; namespace packages can span import roots safely.
-
-    :param path: Wheel archive to inspect.
-    :return: Contributed top-level directories and directories with an initializer.
+    :param paths: Archive or installed inventory paths to inspect.
+    :param wheel: Strip wheel data-scheme prefixes before inspecting paths.
+    :return: Contributed directory prefixes and directories with an initializer.
     """
     contributed = set()
     regular = set()
-    with zipfile.ZipFile(path) as archive:
-        for name in archive.namelist():
-            parts = PurePosixPath(name).parts
-            if (
-                len(parts) >= 3
-                and parts[0].endswith(".data")
-                and parts[1]
-                in (
-                    "purelib",
-                    "platlib",
-                )
-            ):
-                parts = parts[2:]
-            if len(parts) < 2 or parts[0].endswith((".dist-info", ".data")):
-                continue
-            contributed.add(parts[0])
-            if len(parts) == 2 and parts[1] == "__init__.py":
-                regular.add(parts[0])
+    for name in paths:
+        parts = PurePosixPath(name).parts
+        if (
+            wheel
+            and len(parts) >= 3
+            and parts[0].endswith(".data")
+            and parts[1] in ("purelib", "platlib")
+        ):
+            parts = parts[2:]
+        if len(parts) < 2 or parts[0].endswith((".dist-info", ".data")):
+            continue
+        contributed.update("/".join(parts[:depth]) for depth in range(1, len(parts)))
+        if parts[-1] == "__init__.py":
+            regular.add("/".join(parts[:-1]))
     return contributed, regular
 
 
-def _effective_scopes(artifacts: Sequence) -> Dict[Path, str]:
+def _wheel_package_members(path: Path) -> Tuple[set, set]:
+    """Return package directory contributions from a wheel archive.
+
+    :param path: Wheel archive to inspect.
+    :return: Contributed directory prefixes and directories with an initializer.
+    """
+    with zipfile.ZipFile(path) as archive:
+        return _package_members(archive.namelist(), wheel=True)
+
+
+def _effective_scopes(
+    artifacts: Sequence,
+    installed: Sequence[InstalledArtifact] = (),
+    target_label: str = "",
+) -> Dict[Path, str]:
     """Narrow split regular-package contributors to one compatible scope.
 
+    Retained contributors constrain newly acquired wheels to their existing scope. If
+    a newly narrower wheel would require moving a retained contributor, installation
+    stops rather than publishing a regular package that Python cannot compose.
+
     :param artifacts: Resolved wheels for one target runtime.
+    :param installed: Existing artifact records that may contribute retained modules.
+    :param target_label: Runtime whose retained contributions should be considered.
     :return: Wheel paths mapped to their effective publication scopes.
+    :raises InstallError: If retained contributors must move to preserve imports.
     """
     dimensions = [_SCOPE_DIMENSIONS[artifact.scope] for artifact in artifacts]
     contributors = defaultdict(set)
     regular = set()
+    names = [artifact.name for artifact in artifacts]
+    mutable = set(range(len(artifacts)))
     for number, artifact in enumerate(artifacts):
         packages, initialized = _wheel_package_members(artifact.path)
+        regular.update(initialized)
+        for package in packages:
+            contributors[package].add(number)
+
+    replaced = set(names)
+    for record in installed:
+        if (
+            record.get("component") != "library"
+            or record["name"] in replaced
+            or target_label not in record.get("targets", [])
+        ):
+            continue
+        number = len(dimensions)
+        dimensions.append(_SCOPE_DIMENSIONS[record["scope"]])
+        names.append(record["name"])
+        packages, initialized = _package_members(record.get("files", {}).keys())
         regular.update(initialized)
         for package in packages:
             contributors[package].add(number)
@@ -133,13 +165,27 @@ def _effective_scopes(artifacts: Sequence) -> Dict[Path, str]:
         for package in regular:
             members = contributors[package]
             combined = frozenset().union(*(dimensions[number] for number in members))
-            for number in members:
+            for number in members & mutable:
                 if dimensions[number] != combined:
                     dimensions[number] = combined
                     changed = True
 
-    names = {value: key for key, value in _SCOPE_DIMENSIONS.items()}
-    return {artifact.path: names[dimensions[number]] for number, artifact in enumerate(artifacts)}
+    for package in regular:
+        members = contributors[package]
+        combined = frozenset().union(*(dimensions[number] for number in members))
+        fixed = [number for number in members if number not in mutable]
+        incompatible = [number for number in fixed if dimensions[number] != combined]
+        if incompatible:
+            retained = ", ".join(sorted({names[number] for number in incompatible}))
+            raise InstallError(
+                f"Regular package {package} requires retained contributor(s) {retained} "
+                "to move compatibility scope; reinstall all contributors together"
+            )
+
+    scope_names = {value: key for key, value in _SCOPE_DIMENSIONS.items()}
+    return {
+        artifact.path: scope_names[dimensions[number]] for number, artifact in enumerate(artifacts)
+    }
 
 
 def collect(
@@ -184,7 +230,11 @@ def collect(
             project,
             phase,
         )
-        effective_scopes = _effective_scopes(artifacts)
+        effective_scopes = _effective_scopes(
+            artifacts,
+            list(installed_artifacts.values()),
+            target.label,
+        )
         for artifact in artifacts:
             if phase:
                 phase(f"Staging {artifact.name} {artifact.version}")
@@ -286,6 +336,7 @@ def collect(
                     previous[2]["compatibility"].update(selection["compatibility"])
                     continue
                 groups[boundary][owner] = (owner, contents, selection, Path("."))
+    _cross_scope_dependency_links(groups)
     return groups, project_records
 
 
@@ -323,10 +374,54 @@ def _native_support_links(source: Path, destination: Path, platform: str) -> Dic
     return links
 
 
-def _validate_support_links(record: dict) -> None:
+def _cross_scope_dependency_links(groups: Groups) -> None:
+    """Link Windows native dependencies beside consumer package revisions.
+
+    :param groups: Complete staged additions grouped by publication boundary.
+    :return: None; consumer support-link records are updated in place.
+    :raises InstallError: If one consumer boundary requires conflicting providers.
+    """
+    providers = defaultdict(list)
+    consumers = []
+    for boundary, additions in groups.items():
+        for _, contents, selection, _ in additions.values():
+            if selection["component"] != "library":
+                continue
+            value = (boundary, contents, selection)
+            providers[canonicalize_name(selection["name"])].append(value)
+            consumers.append(value)
+
+    for boundary, _, selection in consumers:
+        windows = {label for label in selection["targets"] if label.startswith("windows-")}
+        native = any(not tag.endswith("-none-any") for tag in selection["tags"])
+        if not windows or not native:
+            continue
+        for text in selection["requires_dist"]:
+            dependency = canonicalize_name(Requirement(text).name)
+            for provider_boundary, provider_contents, provider in providers.get(dependency, []):
+                if not windows.intersection(provider["targets"]):
+                    continue
+                for child in provider_contents.iterdir():
+                    if not child.is_dir() or child.name.endswith((".dist-info", ".data")):
+                        continue
+                    link = boundary / config.DIR_VERSIONS / child.name
+                    target = os.path.relpath(provider_boundary / child.name, link.parent)
+                    previous = selection["support_links"].get(str(link))
+                    if previous is not None and os.path.normpath(previous) != os.path.normpath(
+                        target
+                    ):
+                        raise InstallError(
+                            f"Conflicting native dependency locations for {child.name} "
+                            f"beside {selection['name']}"
+                        )
+                    selection["support_links"][str(link)] = target
+
+
+def _validate_support_links(record: dict, managed_targets: set) -> None:
     """Validate structural links recorded for one installed artifact.
 
     :param record: Centralized artifact ownership record.
+    :param managed_targets: Active publication destinations links may reference.
     :return: None.
     :raises InstallError: If a support-link record or active link is invalid.
     """
@@ -338,11 +433,13 @@ def _validate_support_links(record: dict) -> None:
         if not isinstance(raw_path, str) or not isinstance(target, str):
             raise InstallError("Invalid native-library support-link metadata")
         path = Path(raw_path)
-        expected_target = Path("..") / path.name
+        resolved_target = Path(os.path.normpath(path.parent / target))
         if (
             not path.is_absolute()
+            or Path(target).is_absolute()
             or path.parent != boundary / config.DIR_VERSIONS
-            or os.path.normpath(target) != os.path.normpath(str(expected_target))
+            or resolved_target not in managed_targets
+            or resolved_target.name != path.name
         ):
             raise InstallError(f"Invalid native-library support link: {path}")
         if not path.is_symlink() or os.path.normpath(os.readlink(path)) != os.path.normpath(target):
@@ -413,7 +510,7 @@ def _active_targets(store: Store) -> Tuple[dict, dict]:
                 raise InstallError(
                     f"Invalid centralized ownership for {destination}: {exc}"
                 ) from exc
-            _validate_support_links(record)
+            _validate_support_links(record, set(targets))
             previous = artifacts.get(owner)
             if previous is not None and previous != record:
                 raise InstallError(f"Inconsistent centralized ownership record: {owner}")
@@ -552,10 +649,16 @@ def _retire_scope_overlaps(
     """
     selected = set(record["targets"])
     for previous_owner, previous in list(proposed.items()):
+        same_component = previous.get("component") == record["component"]
+        obsolete_scripts = (
+            record["component"] == "library"
+            and not record["separate_scripts"]
+            and previous.get("component") == "scripts"
+        )
         if (
             previous_owner == owner
             or previous["name"] != record["name"]
-            or previous.get("component") != record["component"]
+            or not (same_component or obsolete_scripts)
             or previous.get("scope") == record["scope"]
         ):
             continue
@@ -563,7 +666,11 @@ def _retire_scope_overlaps(
         if not overlap:
             continue
         remaining = set(previous["targets"]) - overlap
-        if remaining and _SCOPE_PRECEDENCE[previous["scope"]] < _SCOPE_PRECEDENCE[record["scope"]]:
+        if (
+            remaining
+            and same_component
+            and _SCOPE_PRECEDENCE[previous["scope"]] < _SCOPE_PRECEDENCE[record["scope"]]
+        ):
             labels = ", ".join(sorted(remaining))
             raise InstallError(
                 f"{record['name']} cannot move from {previous['scope']} to "
