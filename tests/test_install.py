@@ -1159,6 +1159,15 @@ def test_default_envstack_activates_native_import_and_executable(
                 b"os.path.realpath(__file__))), 'shiboken6')\n"
                 b"    if not os.path.isdir(sibling): raise ImportError(sibling)\n"
             ),
+            "PySide6/__main__.py": (
+                b"import shutil, subprocess\n"
+                b"from . import VERSION\n"
+                b"command = shutil.which('pyside6-designer')\n"
+                b"assert command, 'pyside6-designer is absent from PATH'\n"
+                b"result = subprocess.run([command], capture_output=True, text=True)\n"
+                b"assert result.returncode == 0, result.stderr\n"
+                b"assert result.stdout.strip() == VERSION\n"
+            ),
             "PySide6-6.12.1.dist-info/entry_points.txt": (
                 b"[console_scripts]\npyside6-designer = PySide6:main\n"
             ),
@@ -1169,14 +1178,6 @@ def test_default_envstack_activates_native_import_and_executable(
     envstack = shutil.which("envstack")
     assert envstack is not None
     example = Path(__file__).parents[1] / "examples" / "default"
-    script = (
-        "import PySide6, shutil, subprocess; "
-        "command = shutil.which('pyside6-designer'); "
-        "assert command, 'pyside6-designer is absent from PATH'; "
-        "result = subprocess.run([command], capture_output=True, text=True); "
-        "assert result.returncode == 0, result.stderr; "
-        "assert result.stdout.strip() == '6.12.1'"
-    )
     environment = dict(
         os.environ,
         ENVPATH=str(example),
@@ -1185,7 +1186,7 @@ def test_default_envstack_activates_native_import_and_executable(
         DEPLOY_ROOT=str(root),
     )
     process = subprocess.run(
-        [envstack, "--", sys.executable, "-c", script],
+        [envstack, "--", sys.executable, "-m", "PySide6"],
         env=environment,
         capture_output=True,
         text=True,
